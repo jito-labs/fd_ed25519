@@ -1,53 +1,43 @@
-use fd_ed25519::{fd_ed25519_verify, fd_sha512_init, fd_sha512_t};
-use rand::Rng;
-use solana_sdk::{
-    hash::Hash,
-    signature::{Keypair, Signer as SolanaSigner, SIGNATURE_BYTES},
-    transaction::VersionedTransaction,
-};
+//! Signs and verifies one message, then verifies 8 signatures at once, one of them damaged.
 
-pub fn verify_with_fd_ed25519(txn: &VersionedTransaction, message_bytes: &[u8]) -> bool {
-    let maybe_sha_ctx = std::mem::MaybeUninit::<fd_sha512_t>::uninit();
-    let mut sha_ctx = unsafe { maybe_sha_ctx.assume_init() }; // initialized in loop
-    txn.signatures
-        .iter()
-        .zip(txn.message.static_account_keys())
-        .all(|(signature, pubkey)| {
-            fd_sha512_init(&mut sha_ctx);
-            let result_code = fd_ed25519_verify(
-                message_bytes,
-                unsafe { &*(signature.as_ref().as_ptr() as *const [u8; SIGNATURE_BYTES]) },
-                pubkey.as_array(),
-                &mut sha_ctx,
-            );
-            result_code.is_ok()
-        })
-}
+use fd_ed25519::*;
 
 fn main() {
-    let mut rng = rand::rng();
-    for i in 0..1_000 {
-        let recent_blockhash = Hash::new_unique();
-        let kp = Keypair::new();
-        let txn = VersionedTransaction::from(solana_sdk::system_transaction::transfer(
-            &kp,
-            &kp.pubkey(),
-            1,
-            recent_blockhash,
-        ));
+    // Scratch space for hashing, its contents never matter.
+    let mut sha: fd_sha512_t = unsafe { std::mem::zeroed() };
 
-        let mut txn_bytes = txn.message.serialize();
-        assert_eq!(
-            txn.verify_with_results().into_iter().all(|r| r),
-            verify_with_fd_ed25519(&txn, &txn_bytes),
-            "Mismatch between Solana and FireDancer at index {i}"
-        );
+    let private_key = [1; 32];
+    let public_key = fd_ed25519_public_from_private(&private_key, &mut sha);
+    let msg = b"hello";
+    let signature = fd_ed25519_sign(msg, &public_key, &private_key, &mut sha);
+    let result = fd_ed25519_verify(msg, &signature, &public_key, &mut sha);
+    println!("one signature: {result:?}");
+    assert_eq!(result, Ok(()));
 
-        let rand_idx = rng.random_range(0..txn_bytes.len());
-        txn_bytes[rand_idx] ^= 1; // flip bits
-        assert!(
-            !verify_with_fd_ed25519(&txn, &txn_bytes),
-            "Corrupted transaction should fail sigverify"
-        );
+    // Messages and keys can all be different, here only the messages are.
+    let msgs: [[u8; 100]; 8] = std::array::from_fn(|i| [i as u8; 100]);
+    let mut signatures = msgs.map(|msg| fd_ed25519_sign(&msg, &public_key, &private_key, &mut sha));
+    signatures[3][0] ^= 1;
+
+    // Each signature of a batch needs its own scratch space.
+    let mut shas = [sha; 8];
+    let mut items: Vec<_> = shas
+        .iter_mut()
+        .enumerate()
+        .map(|(i, sha_context)| Ed25519BatchVerificationItem {
+            msg: &msgs[i],
+            signature: &signatures[i],
+            public_key: &public_key,
+            sha_context,
+        })
+        .collect();
+    let mut results = [Ok(()); 8];
+    fd_ed25519_verify_batch8(&mut items, &mut results);
+    for (i, result) in results.iter().enumerate() {
+        match result {
+            Ok(()) => println!("batch {i}: valid"),
+            Err(code) => println!("batch {i}: {}", fd_ed25519_strerror(*code)),
+        }
+        assert_eq!(result.is_ok(), i != 3);
     }
 }

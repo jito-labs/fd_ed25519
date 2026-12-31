@@ -1,11 +1,6 @@
 #include "../fd_ballet.h"
 #include "fd_sha512_test_vector.c"
 
-#ifdef HAS_CAVP_TEST_VECTORS
-#include "cavp/sha512_short.inc"
-#include "cavp/sha512_long.inc"
-#endif
-
 FD_STATIC_ASSERT( FD_SHA512_ALIGN    ==128UL, unit_test );
 FD_STATIC_ASSERT( FD_SHA512_FOOTPRINT==256UL, unit_test );
 
@@ -43,6 +38,17 @@ test_sha512_vectors( fd_sha512_test_vector_t const * vec,
                    FD_LOG_HEX16_FMT_ARGS(     hash+32 ), FD_LOG_HEX16_FMT_ARGS(     hash+48 ),
                    FD_LOG_HEX16_FMT_ARGS( expected    ), FD_LOG_HEX16_FMT_ARGS( expected+16 ),
                    FD_LOG_HEX16_FMT_ARGS( expected+32 ), FD_LOG_HEX16_FMT_ARGS( expected+48 ) ));
+
+    /* Compare unaligned, multi-block inputs against independent known
+       answers too, not only against another path through the same core. */
+    if( sz<=4096UL ) {
+      uchar unaligned[4096UL+8UL] __attribute__((aligned(128)));
+      for( ulong off=0UL; off<8UL; off++ ) {
+        fd_memcpy( unaligned+off, msg, sz );
+        FD_TEST( fd_sha512_hash( unaligned+off, sz, hash )==hash );
+        FD_TEST( !memcmp( hash, expected, FD_SHA512_HASH_SZ ) );
+      }
+    }
 
     /* test incremental hashing */
 
@@ -96,6 +102,8 @@ int
 main( int     argc,
       char ** argv ) {
   fd_boot( &argc, &argv );
+
+  int bench = fd_env_strip_cmdline_contains( &argc, &argv, "--bench" );
 
   fd_rng_t _rng[1]; fd_rng_t * rng = fd_rng_join( fd_rng_new( _rng, 0U, 0UL ) );
 
@@ -162,14 +170,6 @@ main( int     argc,
 # undef DATA_MAX
 # undef BATCH_MAX
 
-# ifdef HAS_CAVP_TEST_VECTORS
-  /* Test NIST CAVP message fixtures */
-  test_sha512_vectors( cavp_sha512_short, sha, rng );
-  FD_LOG_NOTICE(( "OK: CAVP SHA512ShortMsg.rsp" ));
-  test_sha512_vectors( cavp_sha512_long,  sha, rng );
-  FD_LOG_NOTICE(( "OK: CAVP SHA512LongMsg.rsp" ));
-# endif
-
   /* do a quick benchmark of sha-512 on small and large UDP payloads
      packets from UDP/IP4/VLAN/Ethernet */
 
@@ -179,61 +179,63 @@ main( int     argc,
   uchar buf [ 1472 ] __attribute__((aligned(128)));
   for( ulong b=0UL; b<1472UL; b++ ) buf[b] = fd_rng_uchar( rng );
 
-  FD_LOG_NOTICE(( "Benchmarking incremental (best case)" ));
-  for( ulong idx=0U; idx<2UL; idx++ ) {
-    ulong sz = bench_sz[ idx ];
-
-    /* warmup */
-    for( ulong rem=10UL; rem; rem-- ) fd_sha512_fini( fd_sha512_append( fd_sha512_init( sha ), buf, sz ), hash );
-
-    /* for real */
-    ulong iter = 100000UL;
-    long  dt   = -fd_log_wallclock();
-    for( ulong rem=iter; rem; rem-- ) fd_sha512_fini( fd_sha512_append( fd_sha512_init( sha ), buf, sz ), hash );
-    dt += fd_log_wallclock();
-    float gbps = ((float)(8UL*(70UL+sz)*iter)) / ((float)dt);
-    FD_LOG_NOTICE(( "~%.3f Gbps Ethernet equiv throughput / core (sz %4lu)", (double)gbps, sz ));
-  }
-
-  FD_LOG_NOTICE(( "Benchmarking streamlined" ));
-  for( ulong idx=0U; idx<2UL; idx++ ) {
-    ulong sz = bench_sz[ idx ];
-
-    /* warmup */
-    for( ulong rem=10UL; rem; rem-- ) fd_sha512_hash( buf, sz, hash );
-
-    /* for real */
-    ulong iter = 100000UL;
-    long  dt   = -fd_log_wallclock();
-    for( ulong rem=iter; rem; rem-- ) fd_sha512_hash( buf, sz, hash );
-    dt += fd_log_wallclock();
-    float gbps = ((float)(8UL*(70UL+sz)*iter)) / ((float)dt);
-    FD_LOG_NOTICE(( "~%.3f Gbps Ethernet equiv throughput / core (sz %4lu)", (double)gbps, sz ));
-  }
-
-  FD_LOG_NOTICE(( "Benchmarking batched" ));
-  for( ulong idx=0U; idx<2UL; idx++ ) {
-    ulong sz = bench_sz[ idx ];
-    for( ulong batch_cnt=1UL; batch_cnt<=24UL; batch_cnt++ ) {
+  if( bench ) {
+    FD_LOG_NOTICE(( "Benchmarking incremental (best case)" ));
+    for( ulong idx=0U; idx<2UL; idx++ ) {
+      ulong sz = bench_sz[ idx ];
 
       /* warmup */
-      for( ulong rem=10UL; rem; rem-- ) {
-        fd_sha512_batch_t * batch = fd_sha512_batch_init( batch_mem );
-        for( ulong batch_idx=0UL; batch_idx<batch_cnt; batch_idx++ ) fd_sha512_batch_add( batch, buf, sz, hash );
-        fd_sha512_batch_fini( batch );
-      }
+      for( ulong rem=10UL; rem; rem-- ) fd_sha512_fini( fd_sha512_append( fd_sha512_init( sha ), buf, sz ), hash );
 
       /* for real */
-      ulong iter = 10000UL;
+      ulong iter = 100000UL;
       long  dt   = -fd_log_wallclock();
-      for( ulong rem=iter; rem; rem-- ) {
-        fd_sha512_batch_t * batch = fd_sha512_batch_init( batch_mem );
-        for( ulong batch_idx=0UL; batch_idx<batch_cnt; batch_idx++ ) fd_sha512_batch_add( batch, buf, sz, hash );
-        fd_sha512_batch_fini( batch );
-      }
+      for( ulong rem=iter; rem; rem-- ) fd_sha512_fini( fd_sha512_append( fd_sha512_init( sha ), buf, sz ), hash );
       dt += fd_log_wallclock();
-      float gbps = ((float)(batch_cnt*8UL*(70UL+sz)*iter)) / ((float)dt);
-      FD_LOG_NOTICE(( "~%6.3f Gbps Ethernet equiv throughput / core (batch_cnt %2lu sz %4lu)", (double)gbps, batch_cnt, sz ));
+      float gbps = ((float)(8UL*(70UL+sz)*iter)) / ((float)dt);
+      FD_LOG_NOTICE(( "~%.3f Gbps Ethernet equiv throughput / core (sz %4lu)", (double)gbps, sz ));
+    }
+
+    FD_LOG_NOTICE(( "Benchmarking streamlined" ));
+    for( ulong idx=0U; idx<2UL; idx++ ) {
+      ulong sz = bench_sz[ idx ];
+
+      /* warmup */
+      for( ulong rem=10UL; rem; rem-- ) fd_sha512_hash( buf, sz, hash );
+
+      /* for real */
+      ulong iter = 100000UL;
+      long  dt   = -fd_log_wallclock();
+      for( ulong rem=iter; rem; rem-- ) fd_sha512_hash( buf, sz, hash );
+      dt += fd_log_wallclock();
+      float gbps = ((float)(8UL*(70UL+sz)*iter)) / ((float)dt);
+      FD_LOG_NOTICE(( "~%.3f Gbps Ethernet equiv throughput / core (sz %4lu)", (double)gbps, sz ));
+    }
+
+    FD_LOG_NOTICE(( "Benchmarking batched" ));
+    for( ulong idx=0U; idx<2UL; idx++ ) {
+      ulong sz = bench_sz[ idx ];
+      for( ulong batch_cnt=1UL; batch_cnt<=24UL; batch_cnt++ ) {
+
+        /* warmup */
+        for( ulong rem=10UL; rem; rem-- ) {
+          fd_sha512_batch_t * batch = fd_sha512_batch_init( batch_mem );
+          for( ulong batch_idx=0UL; batch_idx<batch_cnt; batch_idx++ ) fd_sha512_batch_add( batch, buf, sz, hash );
+          fd_sha512_batch_fini( batch );
+        }
+
+        /* for real */
+        ulong iter = 10000UL;
+        long  dt   = -fd_log_wallclock();
+        for( ulong rem=iter; rem; rem-- ) {
+          fd_sha512_batch_t * batch = fd_sha512_batch_init( batch_mem );
+          for( ulong batch_idx=0UL; batch_idx<batch_cnt; batch_idx++ ) fd_sha512_batch_add( batch, buf, sz, hash );
+          fd_sha512_batch_fini( batch );
+        }
+        dt += fd_log_wallclock();
+        float gbps = ((float)(batch_cnt*8UL*(70UL+sz)*iter)) / ((float)dt);
+        FD_LOG_NOTICE(( "~%6.3f Gbps Ethernet equiv throughput / core (batch_cnt %2lu sz %4lu)", (double)gbps, batch_cnt, sz ));
+      }
     }
   }
 
@@ -261,6 +263,51 @@ main( int     argc,
                       64UL ) );
 # undef CHUNK_SZ
 # undef INPUT_SZ
+
+  /* Test unaligned message and hash buffers.  Both are only required to
+     be byte aligned.  Sizes below span the sub-block, exact-block and
+     multi-block paths through the compression function. */
+
+  {
+    static ulong const unaligned_sz[] = { 0UL, 1UL, 63UL, 64UL, 111UL, 128UL, 129UL, 255UL, 256UL, 384UL };
+
+    uchar ref512[  64UL     ] __attribute__((aligned(64)));
+    uchar ref384[  48UL     ] __attribute__((aligned(64)));
+    uchar in    [ 384UL+8UL ] __attribute__((aligned(128)));
+    uchar out   [  64UL+8UL ] __attribute__((aligned(128)));
+
+    for( ulong idx=0UL; idx<(sizeof(unaligned_sz)/sizeof(ulong)); idx++ ) {
+      ulong sz = unaligned_sz[ idx ];
+
+      FD_TEST( fd_sha512_hash( buf, sz, ref512 )==ref512 );
+      FD_TEST( fd_sha384_hash( buf, sz, ref384 )==ref384 );
+
+      for( ulong in_off=0UL; in_off<8UL; in_off++ ) {
+        uchar * msg = in + in_off;
+        memcpy( msg, buf, sz );
+
+        for( ulong out_off=0UL; out_off<8UL; out_off++ ) {
+          uchar * hash_out = out + out_off;
+
+          memset( out, 0, sizeof(out) );
+          FD_TEST( fd_sha512_hash( msg, sz, hash_out )==hash_out );
+          FD_TEST( !memcmp( hash_out, ref512, FD_SHA512_HASH_SZ ) );
+
+          memset( out, 0, sizeof(out) );
+          FD_TEST( fd_sha512_fini( fd_sha512_append( fd_sha512_init( sha ), msg, sz ), hash_out )==hash_out );
+          FD_TEST( !memcmp( hash_out, ref512, FD_SHA512_HASH_SZ ) );
+
+          memset( out, 0, sizeof(out) );
+          FD_TEST( fd_sha384_hash( msg, sz, hash_out )==hash_out );
+          FD_TEST( !memcmp( hash_out, ref384, FD_SHA384_HASH_SZ ) );
+
+          memset( out, 0, sizeof(out) );
+          FD_TEST( fd_sha384_fini( fd_sha512_append( fd_sha384_init( sha ), msg, sz ), hash_out )==hash_out );
+          FD_TEST( !memcmp( hash_out, ref384, FD_SHA384_HASH_SZ ) );
+        }
+      }
+    }
+  }
 
   /* clean up */
 

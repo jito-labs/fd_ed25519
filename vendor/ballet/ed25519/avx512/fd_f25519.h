@@ -7,7 +7,8 @@
 
 #define FD_F25519_ALIGN 64
 
-/* A fd_f25519_t stores a curve25519 field element in 5 ulong, aligned to 64 bytes */
+/* A fd_f25519_t stores a curve25519 field element in six radix-2^43
+   limbs of an AVX-512 vector, aligned to 64 bytes. */
 struct fd_f25519 {
   fd_r43x6_t el __attribute__((aligned(FD_F25519_ALIGN)));
 };
@@ -47,7 +48,7 @@ fd_f25519_add( fd_f25519_t * r,
   return r;
 }
 
-/* fd_f25519_add computes r = a - b, and returns r. */
+/* fd_f25519_sub computes r = a - b, and returns r. */
 FD_25519_INLINE fd_f25519_t *
 fd_f25519_sub( fd_f25519_t * r,
                fd_f25519_t const * a,
@@ -56,7 +57,7 @@ fd_f25519_sub( fd_f25519_t * r,
   return r;
 }
 
-/* fd_f25519_add computes r = a + b, and returns r.
+/* fd_f25519_add_nr computes r = a + b, and returns r.
    Note: this does NOT reduce the result mod p.
    It can be used before mul, sqr. */
 FD_25519_INLINE fd_f25519_t *
@@ -74,19 +75,19 @@ FD_25519_INLINE fd_f25519_t *
 fd_f25519_sub_nr( fd_f25519_t * r,
                   fd_f25519_t const * a,
                   fd_f25519_t const * b ) {
-  (r->el) = fd_r43x6_sub_fast( (a->el), (b->el) );
+  (r->el) = fd_r43x6_fold_signed( fd_r43x6_sub_fast( (a->el), (b->el) ) );
   return r;
 }
 
-/* fd_f25519_add computes r = -a, and returns r. */
+/* fd_f25519_neg computes r = -a, and returns r. */
 FD_25519_INLINE fd_f25519_t *
 fd_f25519_neg( fd_f25519_t * r,
                fd_f25519_t const * a ) {
-  (r->el) = fd_r43x6_neg_fast( (a->el) );
+  (r->el) = fd_r43x6_neg( (a->el) );
   return r;
 }
 
-/* fd_f25519_add computes r = a * k, k=121666, and returns r. */
+/* fd_f25519_mul_121666 computes r = a * k, k=121666, and returns r. */
 FD_25519_INLINE fd_f25519_t *
 fd_f25519_mul_121666( fd_f25519_t * r,
                       FD_FN_UNUSED fd_f25519_t const * a ) {
@@ -96,7 +97,8 @@ fd_f25519_mul_121666( fd_f25519_t * r,
 
 /* fd_f25519_frombytes deserializes a 32-byte buffer buf into a
    fd_f25519_t element r, and returns r.
-   buf is in little endian form, according to RFC 8032. */
+   buf is in little endian form, we accept non-canonical elements
+   unlike RFC 8032. */
 FD_25519_INLINE fd_f25519_t *
 fd_f25519_frombytes( fd_f25519_t * r,
                      uchar const   buf[ 32 ] ) {
@@ -110,7 +112,8 @@ fd_f25519_frombytes( fd_f25519_t * r,
 
 /* fd_f25519_tobytes serializes a fd_f25519_t element a into
    a 32-byte buffer out, and returns out.
-   out is in little endian form, according to RFC 8032. */
+   out is in little endian form, according to RFC 8032
+   (we don't output non-canonical elements). */
 FD_25519_INLINE uchar *
 fd_f25519_tobytes( uchar               out[ 32 ],
                    fd_f25519_t const * a ) {

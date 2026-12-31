@@ -84,6 +84,7 @@ static ulong  fd_shmem_private_numa_cnt;                      /* 0UL at thread g
 static ulong  fd_shmem_private_cpu_cnt;                       /* " */
 static ushort fd_shmem_private_numa_idx[ FD_SHMEM_CPU_MAX  ]; /* " */
 static ushort fd_shmem_private_cpu_idx [ FD_SHMEM_NUMA_MAX ]; /* " */
+static uint   fd_shmem_private_mpol_strict;                   /* " */
 
 ulong fd_shmem_numa_cnt( void ) { return fd_shmem_private_numa_cnt; }
 ulong fd_shmem_cpu_cnt ( void ) { return fd_shmem_private_cpu_cnt;  }
@@ -346,9 +347,9 @@ fd_shmem_create_multi_flags( char const *  name,
     fd_memset( nodemask, 0, 8UL*((FD_SHMEM_NUMA_MAX+63UL)/64UL) );
     nodemask[ sub_numa_idx >> 6 ] = 1UL << (sub_numa_idx & 63UL);
 
-    if( FD_UNLIKELY( fd_numa_mbind( sub_shmem, sub_sz, MPOL_BIND, nodemask, FD_SHMEM_NUMA_MAX, MPOL_MF_MOVE|MPOL_MF_STRICT ) ) ) {
-      FD_LOG_WARNING(( "sub[%lu]: fd_numa_mbind(\"%s\",%lu KiB,MPOL_BIND,1UL<<%lu,MPOL_MF_MOVE|MPOL_MF_STRICT) failed (%i-%s)",
-                       sub_idx, path, sub_sz>>10, sub_numa_idx, errno, fd_io_strerror( errno ) ));
+    if( FD_UNLIKELY( fd_numa_mbind( sub_shmem, sub_sz, MPOL_BIND, nodemask, FD_SHMEM_NUMA_MAX, MPOL_MF_MOVE|fd_shmem_private_mpol_strict ) ) ) {
+      FD_LOG_WARNING(( "sub[%lu]: fd_numa_mbind(\"%s\",%lu KiB,MPOL_BIND,1UL<<%lu,MPOL_MF_MOVE%s) failed (%i-%s)",
+                       sub_idx, path, sub_sz>>10, sub_numa_idx, fd_shmem_private_mpol_strict ? "|MPOL_MF_STRICT" : "", errno, fd_io_strerror( errno ) ));
       ERROR( unmap );
     }
 
@@ -405,91 +406,6 @@ fd_shmem_update_multi( char const *  name,
                        ulong const * _sub_cpu_idx,
                        ulong         mode ) {
   return fd_shmem_create_multi_flags( name, page_sz, sub_cnt, _sub_page_cnt, _sub_cpu_idx, mode, O_RDWR );
-}
-
-int
-fd_shmem_create_multi_unlocked( char const * name,
-                                ulong        page_sz,
-                                ulong        page_cnt,
-                                ulong        mode ) {
-
-  /* Check input args */
-
-  if( FD_UNLIKELY( !fd_shmem_name_len( name ) ) )      { FD_LOG_WARNING(( "bad name (%s)", name ? name : "NULL" )); return EINVAL; }
-
-  if( FD_UNLIKELY( !page_cnt       ) )                 { FD_LOG_WARNING(( "zero page_cnt"      )); return EINVAL; }
-
-  if( FD_UNLIKELY( !fd_shmem_is_page_sz( page_sz ) ) ) { FD_LOG_WARNING(( "bad page_sz (%lu)", page_sz )); return EINVAL; }
-
-
-
-# define ERROR( cleanup ) do { err = errno; goto cleanup; } while(0)
-
-  int err = 0;
-
-  char   path[ FD_SHMEM_PRIVATE_PATH_BUF_MAX ];
-  void * shmem;
-
-  ulong      sz = page_cnt*page_sz;
-
-  /* Acquire the pages at a random address */
-
-  /* Create the region */
-  int open_flags = O_RDWR | O_CREAT | O_TRUNC;
-  int fd = open( fd_shmem_private_path( name, page_sz, path ), open_flags, (mode_t)mode );
-  if( FD_UNLIKELY( fd==-1 ) ) {
-    FD_LOG_WARNING(( "open(\"%s\",%#x,0%03lo) failed (%i-%s)", path, (uint)open_flags, mode, errno, fd_io_strerror( errno ) ));
-    ERROR( done );
-  }
-
-  /* Size the region */
-
-  if( FD_UNLIKELY( ftruncate( fd, (off_t)sz ) ) ) {
-    FD_LOG_WARNING(( "ftruncate(\"%s\",%lu KiB) failed (%i-%s)", path, sz>>10, errno, fd_io_strerror( errno ) ));
-    ERROR( close );
-  }
-
-  /* Map the region into our address space. */
-
-  shmem = mmap( NULL, sz, PROT_READ | PROT_WRITE, MAP_SHARED, fd, (off_t)0);
-  if( FD_UNLIKELY( shmem==MAP_FAILED ) ) {
-    FD_LOG_WARNING(( "mmap(NULL,%lu KiB,PROT_READ|PROT_WRITE,MAP_SHARED,\"%s\",0) failed (%i-%s)",
-                     sz>>10, path, errno, fd_io_strerror( errno ) ));
-    ERROR( close );
-  }
-
-  /* fallocate the file, to force the kernel to allocate disk space. This is done because otherwise,
-     if the disk runs out of space accessing the mapped memory will throw SIGBUS mid-execution.
-     It's better to fail early, if the disk is not large enough to back the whole memory region. */
-  if( FD_UNLIKELY( fallocate( fd, FALLOC_FL_KEEP_SIZE, 0, (off_t)sz ) ) ) {
-    FD_LOG_WARNING(( "fallocate(\"%s\",FALLOC_FL_KEEP_SIZE,%lu KiB) failed (%i-%s)",
-                     path, sz>>10, errno, fd_io_strerror( errno ) ));
-    ERROR( unmap );
-  }
-
-  /* Validate the mapping */
-
-  if( FD_UNLIKELY( !fd_ulong_is_aligned( (ulong)shmem, page_sz ) ) ) {
-    FD_LOG_WARNING(( "misaligned memory mapping for unpinned shmem region \"%s\"", name ));
-    errno = EFAULT; /* ENOMEM is arguable */
-    ERROR( unmap );
-  }
-
-# undef ERROR
-
-unmap:
-  if( FD_UNLIKELY( munmap( shmem, sz ) ) )
-    FD_LOG_ERR(( "munmap(\"%s\",%lu KiB) failed (%i-%s)",
-                 path, sz>>10, errno, fd_io_strerror( errno ) ));
-
-close:
-  if( FD_UNLIKELY( err ) && FD_UNLIKELY( unlink( path ) ) )
-    FD_LOG_ERR(( "unlink(\"%s\") failed (%i-%s)", path, errno, fd_io_strerror( errno ) ));
-  if( FD_UNLIKELY( close( fd ) ) )
-    FD_LOG_ERR(( "close(\"%s\") failed (%i-%s)", path, errno, fd_io_strerror( errno ) ));
-
-done:
-  return err;
 }
 
 int
@@ -676,9 +592,9 @@ fd_shmem_acquire_multi( ulong         page_sz,
     fd_memset( nodemask, 0, 8UL*((FD_SHMEM_NUMA_MAX+63UL)/64UL) );
     nodemask[ sub_numa_idx >> 6 ] = 1UL << (sub_numa_idx & 63UL);
 
-    if( FD_UNLIKELY( fd_numa_mbind( sub_mem, sub_sz, MPOL_BIND, nodemask, FD_SHMEM_NUMA_MAX, MPOL_MF_MOVE|MPOL_MF_STRICT ) ) ) {
-      FD_LOG_WARNING(( "sub[%lu]: fd_numa_mbind(anon,%lu KiB,MPOL_BIND,1UL<<%lu,MPOL_MF_MOVE|MPOL_MF_STRICT) failed (%i-%s)",
-                       sub_idx, sub_sz>>10, sub_numa_idx, errno, fd_io_strerror( errno ) ));
+    if( FD_UNLIKELY( fd_numa_mbind( sub_mem, sub_sz, MPOL_BIND, nodemask, FD_SHMEM_NUMA_MAX, MPOL_MF_MOVE|fd_shmem_private_mpol_strict ) ) ) {
+      FD_LOG_WARNING(( "sub[%lu]: fd_numa_mbind(anon,%lu KiB,MPOL_BIND,1UL<<%lu,MPOL_MF_MOVE%s) failed (%i-%s)",
+                       sub_idx, sub_sz>>10, sub_numa_idx, fd_shmem_private_mpol_strict ? "|MPOL_MF_STRICT" : "", errno, fd_io_strerror( errno ) ));
       ERROR( unmap );
     }
 
@@ -767,7 +683,7 @@ fd_shmem_private_boot( int *    pargc,
                        char *** pargv ) {
   FD_LOG_INFO(( "fd_shmem: booting" ));
 
-  /* Initialize the phtread mutex */
+  /* Initialize the pthread mutex */
 
 # if FD_HAS_THREADS
   pthread_mutexattr_t lockattr[1];
@@ -819,9 +735,12 @@ fd_shmem_private_boot( int *    pargc,
   fd_shmem_private_base[len] = '\0';
   fd_shmem_private_base_len = (ulong)len;
 
+  int strict = fd_env_strip_cmdline_int( pargc, pargv, "--shmem-mpol-strict", "FD_SHMEM_MPOL_STRICT", 1 );
+  fd_shmem_private_mpol_strict = fd_uint_if( strict, MPOL_MF_STRICT, 0U );
+
   /* At this point, shared memory is online */
 
-  FD_LOG_INFO(( "fd_shmem: --shmem-path %s", fd_shmem_private_base ));
+  FD_LOG_INFO(( "fd_shmem: --shmem-path %s --shmem-mpol-strict %i", fd_shmem_private_base, !!strict ));
   FD_LOG_INFO(( "fd_shmem: boot success" ));
 }
 
@@ -857,6 +776,7 @@ fd_shmem_private_boot( int *    pargc,
      parsing identical to downstream regardless of platform. */
 
   (void)fd_env_strip_cmdline_cstr( pargc, pargv, "--shmem-path", "FD_SHMEM_PATH", "/mnt/.fd" );
+  (void)fd_env_strip_cmdline_int( pargc, pargv, "--shmem-mpol-strict", "FD_SHMEM_MPOL_STRICT", 1 );
 
   FD_LOG_INFO(( "fd_shmem: --shmem-path (ignored)" ));
   FD_LOG_INFO(( "fd_shmem: boot success" ));

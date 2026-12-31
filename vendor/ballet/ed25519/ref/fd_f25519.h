@@ -6,9 +6,9 @@
 
 #define USE_FIAT_32 0
 #if USE_FIAT_32
-#include "../../fiat-crypto/curve25519_32.c"
+#include "../../../third_party/fiat-crypto/curve25519_32.c"
 #else
-#include "../../fiat-crypto/curve25519_64.c"
+#include "../../../third_party/fiat-crypto/curve25519_64.c"
 #endif
 
 /* A fd_f25519_t stores a curve25519 field element in 10 uint (32 bit),
@@ -57,7 +57,7 @@ fd_f25519_add( fd_f25519_t * r,
   return r;
 }
 
-/* fd_f25519_add computes r = a - b, and returns r. */
+/* fd_f25519_sub computes r = a - b, and returns r. */
 FD_25519_INLINE fd_f25519_t *
 fd_f25519_sub( fd_f25519_t * r,
                fd_f25519_t const * a,
@@ -67,7 +67,7 @@ fd_f25519_sub( fd_f25519_t * r,
   return r;
 }
 
-/* fd_f25519_add computes r = a + b, and returns r.
+/* fd_f25519_add_nr computes r = a + b, and returns r.
    Note: this does NOT reduce the result mod p.
    It can be used before mul, sqr. */
 FD_25519_INLINE fd_f25519_t *
@@ -89,7 +89,7 @@ fd_f25519_sub_nr( fd_f25519_t * r,
   return r;
 }
 
-/* fd_f25519_add computes r = -a, and returns r. */
+/* fd_f25519_neg computes r = -a, and returns r. */
 FD_25519_INLINE fd_f25519_t *
 fd_f25519_neg( fd_f25519_t * r,
                fd_f25519_t const * a ) {
@@ -97,7 +97,7 @@ fd_f25519_neg( fd_f25519_t * r,
   return r;
 }
 
-/* fd_f25519_add computes r = a * k, k=121666, and returns r. */
+/* fd_f25519_mul_121666 computes r = a * k, k=121666, and returns r. */
 FD_25519_INLINE fd_f25519_t *
 fd_f25519_mul_121666( fd_f25519_t * r,
                       fd_f25519_t const * a ) {
@@ -107,7 +107,8 @@ fd_f25519_mul_121666( fd_f25519_t * r,
 
 /* fd_f25519_frombytes deserializes a 32-byte buffer buf into a
    fd_f25519_t element r, and returns r.
-   buf is in little endian form, according to RFC 8032. */
+   buf is in little endian form, we accept non-canonical elements
+   unlike RFC 8032. */
 FD_25519_INLINE fd_f25519_t *
 fd_f25519_frombytes( fd_f25519_t * r,
                      uchar const   buf[ 32 ] ) {
@@ -117,7 +118,8 @@ fd_f25519_frombytes( fd_f25519_t * r,
 
 /* fd_f25519_tobytes serializes a fd_f25519_t element a into
    a 32-byte buffer out, and returns out.
-   out is in little endian form, according to RFC 8032. */
+   out is in little endian form, according to RFC 8032
+   (we don't output non-canonical elements). */
 FD_25519_INLINE uchar *
 fd_f25519_tobytes( uchar               out[ 32 ],
                    fd_f25519_t const * a ) {

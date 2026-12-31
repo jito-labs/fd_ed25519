@@ -32,11 +32,16 @@ typedef struct fd_curve25519_edwards fd_curve25519_edwards_t;
 typedef fd_curve25519_edwards_t fd_ed25519_point_t;
 typedef fd_curve25519_edwards_t fd_ristretto255_point_t;
 
+/* Not staged here: init records buf and fini decodes it. */
+
+struct fd_ed25519_point_decode { uchar buf[ 32 ]; };
+typedef struct fd_ed25519_point_decode fd_ed25519_point_decode_t;
+
 #include "../table/fd_curve25519_table_ref.c"
 
 FD_PROTOTYPES_BEGIN
 
-/* fd_ed25519_point_set sets r = 0 (point at infinity). */
+/* fd_ed25519_point_set_zero sets r = 0 (point at infinity). */
 FD_25519_INLINE fd_ed25519_point_t *
 fd_ed25519_point_set_zero( fd_ed25519_point_t * r ) {
   fd_f25519_set( r->X, fd_f25519_zero );
@@ -98,7 +103,7 @@ fd_ed25519_point_to( fd_f25519_t *  x,
   fd_f25519_set( t, a->T );
 }
 
-/* fd_ed25519_point_sub sets r = -a. */
+/* fd_ed25519_point_neg sets r = -a. */
 FD_25519_INLINE fd_ed25519_point_t *
 fd_ed25519_point_neg( fd_ed25519_point_t *       r,
                       fd_ed25519_point_t const * a ) {
@@ -127,7 +132,7 @@ fd_ed25519_point_eq( fd_ed25519_point_t const * a,
   return fd_f25519_eq( x1, x2 ) & fd_f25519_eq( y1, y2 );
 }
 
-/* fd_ed25519_point_eq returns 1 if a == b, 0 otherwise.
+/* fd_ed25519_point_eq_z1 returns 1 if a == b, 0 otherwise.
    b is a point with Z==1, e.g. a decompressed point. */
 FD_25519_INLINE int
 fd_ed25519_point_eq_z1( fd_ed25519_point_t const * a,
