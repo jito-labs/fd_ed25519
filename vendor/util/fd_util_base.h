@@ -37,7 +37,7 @@
    optimized implementations that are invoked when the build target
    supports the appropriate capabilities.
 
-   The base development itself provide lots of functionality to help
+   The base development itself provides lots of functionality to help
    with implementing portable fallbacks while making very minimal
    assumptions about the build targets and zero use of 3rd party
    libraries (these might make unknown additional assumptions about the
@@ -68,7 +68,7 @@
 /* FD_HAS_THREADS:  If the build target supports a POSIX-ish notion of
    threads (e.g. practically speaking, global variables declared within
    a compile unit are visible to more than one thread of execution,
-   pthreads.h / threading parts of C standard, the atomics parts of the
+   pthread.h / threading parts of C standard, the atomics parts of the
    C standard, ... more or less work normally), FD_HAS_THREADS will be
    1.  It will be zero otherwise.  FD_HAS_THREADS implies FD_HAS_HOSTED
    and FD_HAS_ATOMIC. */
@@ -86,10 +86,10 @@
 #endif
 
 /* FD_HAS_DOUBLE:  If the build target supports reasonably efficient
-   IEEE 754 64-bit wide double precision floating point options, define
-   FD_HAS_DOUBLE to 1 to enable use of them in implementations.  Note
-   that even if the build target does not, va_args handling in the C /
-   C++ language requires promotion of a float in an va_arg list to a
+   IEEE 754 64-bit wide double precision floating point operations,
+   define FD_HAS_DOUBLE to 1 to enable use of them in implementations.
+   Note that even if the build target does not, va_args handling in the
+   C / C++ language requires promotion of a float in a va_arg list to a
    double.  Thus, C / C++ language that support IEEE 754 float also
    implies a minimum level of support for double (though not necessarily
    efficient or IEEE 754).  That is, even if a target does not have
@@ -181,18 +181,23 @@
 #define FD_HAS_AESNI 0
 #endif
 
+/* FD_HAS_ARM:  If the build target supports armv8-a specific features
+   and can benefit from aarch64 specific optimizations, define
+   FD_HAS_ARM. */
+
+#ifndef FD_HAS_ARM
+#define FD_HAS_ARM 0
+#endif
+
+#ifndef FD_HAS_RISCV
+#define FD_HAS_RISCV 0
+#endif
+
 /* FD_HAS_LZ4 indicates that the target supports LZ4 compression.
    Roughly, does "#include <lz4.h>" and the APIs therein work? */
 
 #ifndef FD_HAS_LZ4
 #define FD_HAS_LZ4 0
-#endif
-
-/* FD_HAS_ZSTD indicates that the target supports ZSTD compression.
-   Roughly, does "#include <zstd.h>" and the APIs therein work? */
-
-#ifndef FD_HAS_ZSTD
-#define FD_HAS_ZSTD 0
 #endif
 
 /* FD_HAS_COVERAGE indicates that the build target is built with coverage instrumentation. */
@@ -224,7 +229,7 @@
 
 /* The functionality provided by these vanilla headers are always
    available within the base development environment.  Notably, stdio.h
-   / stdlib.h / et al at are not included here as these make lots of
+   / stdlib.h / et al are not included here as these make lots of
    assumptions about the build target that may not be true (especially
    for on-chain and custom hardware use).  Code should prefer the fd
    util equivalents for such functionality when possible. */
@@ -263,7 +268,7 @@
 
    !! Only available if FD_HAS_INT128 is defined
 
-   !!! Should only used if FD_HAS_DOUBLE is defined but see note in
+   !!! Should only be used if FD_HAS_DOUBLE is defined but see note in
        FD_HAS_DOUBLE about C/C++ silent promotions of float to double in
        va_arg lists.
 
@@ -297,7 +302,7 @@
    Specifically, C++ allows typedefs to be defined multiple times so
    long as they are equivalent.  Inequivalent collisions are not
    supported but should be rare (e.g. if a 3rd party header thinks
-   "ulong" should be something other an "unsigned long", the 3rd party
+   "ulong" should be something other than "unsigned long", the 3rd party
    header probably should be nuked from orbit).  C11 and forward also
    allow multiple equivalent typedefs.  C99 and earlier don't but this
    is typically only a warning and then only if pedantic warnings are
@@ -316,7 +321,7 @@ typedef unsigned short ushort;
 typedef unsigned int   uint;
 typedef unsigned long  ulong;
 
-#if FD_HAS_INT128
+#ifdef __SIZEOF_INT128__
 
 __extension__ typedef          __int128  int128;
 __extension__ typedef unsigned __int128 uint128;
@@ -386,7 +391,7 @@ __extension__ typedef unsigned __int128 uint128;
 /* FD_PROTOTYPES_{BEGIN,END}:  Headers that might be included in C++
    source should encapsulate the prototypes of code and globals
    contained in compilation units compiled as C with a
-   FD_PROTOTYPE_{BEGIN,END} pair. */
+   FD_PROTOTYPES_{BEGIN,END} pair. */
 
 #ifdef __cplusplus
 #define FD_PROTOTYPES_BEGIN extern "C" {
@@ -439,8 +444,8 @@ __extension__ typedef unsigned __int128 uint128;
    the object file as some under the hood magic to make this work.  This
    should not be used in any compile unit as some compilers (I'm looking
    at you clang-15, but apparently not clang-10) will sometimes mangle
-   its value from what it was set to in the object file even marked as
-   absolute in the object file.
+   its value from what it was set to in the object file even when marked
+   as absolute in the object file.
 
    This should only be used at global scope and should be done at most
    once over all object files / libraries used to make a program.  If
@@ -529,11 +534,11 @@ __extension__ typedef unsigned __int128 uint128;
    bytes in the file at time of import.  name will have 128 byte
    alignment.
 
-   In CSTR, the file is imported into the object caller with a '\0'
+   In CSTR, the file is imported into the object file with a '\0'
    termination appended and exposed to the caller as a cstr.  Assuming
-   the file is text (i.e. has no internal '\0's), strlen(name) will the
-   number of bytes in the file and name_sz will be strlen(name)+1.  name
-   can have arbitrary alignment. */
+   the file is text (i.e. has no internal '\0's), strlen(name) will be
+   the number of bytes in the file and name_sz will be strlen(name)+1.
+   name can have arbitrary alignment. */
 
 #ifdef FD_IMPORT
 #define FD_IMPORT_BINARY(name, path) FD_IMPORT( name, path, uchar, 7, ""        )
@@ -542,7 +547,7 @@ __extension__ typedef unsigned __int128 uint128;
 
 /* Optimizer tricks ***************************************************/
 
-/* FD_RESTRICT is a pointer modifier for to designate a pointer as
+/* FD_RESTRICT is a pointer modifier to designate a pointer as
    restricted.  Hoops jumped because C++-17 still doesn't understand
    restrict ... sigh */
 
@@ -583,7 +588,7 @@ fd_type_pun_const( void const * p ) {
 /* FD_FN_PURE hints to the optimizer that the function, roughly
    speaking, does not have side effects.  As such, the compiler can
    replace a call to the function with the result of an earlier call to
-   that function provide the inputs and memory used hasn't changed.
+   that function provided the inputs and memory used haven't changed.
 
    IMPORTANT SAFETY TIP!  Recent compilers seem to take an undocumented
    and debatable stance that pure functions do no writes to memory.
@@ -659,7 +664,11 @@ fd_type_pun_const( void const * p ) {
    UndefinedBehaviorSanitizer instrumentation.  For some functions, this
    can improve instrumented compile time by ~30x. */
 
+#if FD_HAS_MSAN
+#define FD_FN_UNSANITIZED __attribute__((no_sanitize("memory")))
+#else
 #define FD_FN_UNSANITIZED __attribute__((no_sanitize("address", "undefined")))
+#endif
 
 /* FD_FN_SENSITIVE instruments the compiler to sanitize sensitive functions.
    https://eprint.iacr.org/2023/1713 (Sec 3.2)
@@ -679,8 +688,8 @@ fd_type_pun_const( void const * p ) {
 
 #define FD_PARAM_UNUSED __attribute__((unused))
 
-/* FD_TYPE_PACKED indicates that a type is to be packed, reseting its alignment
-   to 1. */
+/* FD_TYPE_PACKED indicates that a type is to be packed, resetting its
+   alignment to 1. */
 
 #define FD_TYPE_PACKED __attribute__((packed))
 
@@ -743,6 +752,30 @@ fd_type_pun_const( void const * p ) {
 
 #define FD_COMPILER_MFENCE() __asm__ __volatile__( "# FD_COMPILER_MFENCE()@" FD_SRC_LOCATION ::: "memory" )
 
+/* FD_HW_MFENCE():  A full hardware memory fence.  All prior stores
+   are globally visible before any subsequent loads execute.  Use
+   when a compiler fence is insufficient, e.g. epoch-based safe
+   reclamation where a store must be visible to another core before
+   a dependent load on this core (StoreLoad barrier). */
+
+#if FD_HAS_X86
+#define FD_HW_MFENCE()    __asm__ __volatile__( "lock addl $0, (%%rsp)" ::: "memory", "cc" )
+#define FD_HW_MFENCE_LD() FD_COMPILER_MFENCE()
+#define FD_HW_MFENCE_ST() FD_COMPILER_MFENCE()
+#elif FD_HAS_ARM
+#define FD_HW_MFENCE()    __asm__ __volatile__( "dmb ish" ::: "memory" )
+#define FD_HW_MFENCE_LD() __asm__ __volatile__( "dmb ishld" ::: "memory" )
+#define FD_HW_MFENCE_ST() __asm__ __volatile__( "dmb ishst" ::: "memory" )
+#elif FD_HAS_RISCV
+#define FD_HW_MFENCE()    __asm__ __volatile__( "fence rw,rw" ::: "memory" )
+#define FD_HW_MFENCE_LD() __asm__ __volatile__( "fence r,rw"  ::: "memory" )
+#define FD_HW_MFENCE_ST() __asm__ __volatile__( "fence w,w"   ::: "memory" )
+#else
+#define FD_HW_MFENCE()    __sync_synchronize()
+#define FD_HW_MFENCE_LD() __sync_synchronize()
+#define FD_HW_MFENCE_ST() __sync_synchronize()
+#endif
+
 /* FD_SPIN_PAUSE():  Yields the logical core of the calling thread to
    the other logical cores sharing the same underlying physical core for
    a few clocks without yielding it to the operating system scheduler.
@@ -750,11 +783,13 @@ fd_type_pun_const( void const * p ) {
    hyperthreading is in use.  IMPORTANT SAFETY TIP!  This might act as a
    FD_COMPILER_MFENCE on some combinations of toolchains and targets
    (e.g. gcc documents that __builtin_ia32_pause also does a compiler
-   memory) but this should not be relied upon for portable code
+   memory fence) but this should not be relied upon for portable code
    (consider making this a compiler memory fence on all platforms?) */
 
 #if FD_HAS_X86
 #define FD_SPIN_PAUSE() __builtin_ia32_pause()
+#elif FD_HAS_ARM
+#define FD_SPIN_PAUSE() __asm__ __volatile__( "yield" ::: "memory" )
 #else
 #define FD_SPIN_PAUSE() ((void)0)
 #endif
@@ -769,26 +804,24 @@ fd_type_pun_const( void const * p ) {
 #define FD_YIELD() FD_SPIN_PAUSE()
 #endif
 
-/* FD_VOLATILE_CONST(x):  Tells the compiler is not able to predict the
-   value obtained by dereferencing x and that dereferencing x might have
-   other side effects (e.g. maybe another thread could change the value
-   and the compiler has no way of knowing this).  Generally speaking,
-   the volatile keyword is broken linguistically.  Volatility is not a
-   property of the variable but of the dereferencing of a variable (e.g.
-   what is volatile from the POV of a reader of a shared variable is not
-   necessarily volatile from the POV a writer of that shared variable in
-   a different thread). */
+/* FD_VOLATILE_CONST(x):  Tells the compiler that it is not able to
+   predict the value obtained by dereferencing x and that dereferencing
+   x might have other side effects (e.g. maybe another thread could
+   change the value and the compiler has no way of knowing this).
+   Generally speaking, the volatile keyword is broken linguistically.
+   Volatility is not a property of the variable but of the
+   dereferencing of a variable (e.g. what is volatile from the POV of a
+   reader of a shared variable is not necessarily volatile from the POV
+   of a writer of that shared variable in a different thread). */
 
 #define FD_VOLATILE_CONST(x) (*((volatile const __typeof__((x)) *)&(x)))
 
-/* FD_VOLATILE(x): tells the compiler is not able to predict the effect
-   of modifying x and that dereferencing x might have other side effects
-   (e.g. maybe another thread is spinning on x waiting for its value to
-   change and the compiler has no way of knowing this). */
+/* FD_VOLATILE(x): tells the compiler that it is not able to predict the
+   effect of modifying x and that dereferencing x might have other side
+   effects (e.g. maybe another thread is spinning on x waiting for its
+   value to change and the compiler has no way of knowing this). */
 
 #define FD_VOLATILE(x) (*((volatile __typeof__((x)) *)&(x)))
-
-#if FD_HAS_ATOMIC
 
 /* FD_ATOMIC_FETCH_AND_{ADD,SUB,OR,AND,XOR}(p,v):
 
@@ -834,44 +867,9 @@ fd_type_pun_const( void const * p ) {
      o = *p
      *p = v
      return o
-   as a single atomic operation.
+   as a single atomic operation. */
 
-   Intel's __sync compiler extensions from the days of yore mysteriously
-   implemented atomic exchange via the very misleadingly named
-   __sync_lock_test_and_set.  And some implementations (and C++)
-   debatably then implemented this API according to what the misleading
-   name implied as opposed to what it actually did.  But those
-   implementations didn't bother to provide a replacement for atomic
-   exchange functionality (forcing us to emulate atomic exchange more
-   slowly via CAS there).  Sigh ... we do what we can to fix this up. */
-
-#ifndef FD_ATOMIC_XCHG_STYLE
-#if FD_HAS_X86 && !__cplusplus
-#define FD_ATOMIC_XCHG_STYLE 1
-#else
-#define FD_ATOMIC_XCHG_STYLE 0
-#endif
-#endif
-
-#if FD_ATOMIC_XCHG_STYLE==0
-#define FD_ATOMIC_XCHG(p,v) (__extension__({                                                                            \
-    __typeof__(*(p)) * _fd_atomic_xchg_p = (p);                                                                         \
-    __typeof__(*(p))   _fd_atomic_xchg_v = (v);                                                                         \
-    __typeof__(*(p))   _fd_atomic_xchg_t;                                                                               \
-    for(;;) {                                                                                                           \
-      _fd_atomic_xchg_t = FD_VOLATILE_CONST( *_fd_atomic_xchg_p );                                                      \
-      if( FD_LIKELY( __sync_bool_compare_and_swap( _fd_atomic_xchg_p, _fd_atomic_xchg_t, _fd_atomic_xchg_v ) ) ) break; \
-      FD_SPIN_PAUSE();                                                                                                  \
-    }                                                                                                                   \
-    _fd_atomic_xchg_t;                                                                                                  \
-  }))
-#elif FD_ATOMIC_XCHG_STYLE==1
-#define FD_ATOMIC_XCHG(p,v) __sync_lock_test_and_set( (p), (v) )
-#else
-#error "Unknown FD_ATOMIC_XCHG_STYLE"
-#endif
-
-#endif /* FD_HAS_ATOMIC */
+#define FD_ATOMIC_XCHG(p,v) __atomic_exchange_n( (p), (v), __ATOMIC_SEQ_CST )
 
 /* FD_TL:  This indicates that the variable should be thread local.
 
@@ -888,7 +886,7 @@ fd_type_pun_const( void const * p ) {
      } while(0)
 
    But provides a low overhead guarantee that:
-     - The block will be executed by at most once over all threads
+     - The block will be executed at most once over all threads
        in a process (i.e. the set of threads which share global
        variables).
      - No thread in a process that encounters the block will continue
@@ -964,7 +962,7 @@ fd_type_pun_const( void const * p ) {
        ... It is safe to use "break" and/or "continue" within this
        ... block.  Both will exit this block and resume execution
        ... at the location indicated as per what blocking specified
-       ... then the turnstile was entered.
+       ... when the turnstile was entered.
        ...
        ... It is technically safe to return from this block but
        ... also extremely gross.
@@ -1085,9 +1083,9 @@ fd_type_pun_const( void const * p ) {
    wallclock time elapsed on the caller in some clock specific unit
    (e.g. nanoseconds, CPU ticks, etc) for a reasonable amount of "stuff"
    (including no "stuff").  args allows arbitrary clock specific context
-   to be passed to the clock implication.  (clocks that need a non-const
-   args can cast away the const in the implementation or cast the
-   function pointer as necessary.) */
+   to be passed to the clock implementation.  (clocks that need a
+   non-const args can cast away the const in the implementation or cast
+   the function pointer as necessary.) */
 
 typedef long (*fd_clock_func_t)( void const * args );
 
@@ -1138,7 +1136,7 @@ static inline void *
 fd_memcpy( void       * FD_RESTRICT d,
            void const * FD_RESTRICT s,
            ulong                    sz ) {
-#if defined(CBMC) || FD_HAS_ASAN
+#if defined(CBMC) || FD_HAS_ASAN || FD_HAS_UBSAN
   if( FD_UNLIKELY( !sz ) ) return d; /* Standard says sz 0 is UB, uncomment if target is insane and doesn't treat sz 0 as a nop */
 #endif
   return memcpy( d, s, sz );
@@ -1180,10 +1178,18 @@ fd_memset( void  * d,
 
 #endif
 
-/* C23 has memset_explicit, i.e. a memset that can't be removed by the
-   optimizer. This is our own equivalent. */
-
-static void * (* volatile fd_memset_explicit)(void *, int, size_t) = memset;
+/* Calling fd_memzero_explicit will fill the provided region with zeroes.
+   It is guaranteed to not be optimized away.  */
+FD_FN_UNUSED static inline void
+fd_memzero_explicit( void * d,
+                    ulong  sz ) {
+   /* We don't want to depend on explicit_bzero or memset_s, so the simplest
+      way to ensure the memset is not optimized away is to use a compiler fence,
+      identical to how explicit_bzero is implemented.
+      https://elixir.bootlin.com/glibc/glibc-2.40/source/string/explicit_bzero.c#L33 */
+   memset( d, 0, sz );
+   __asm__ __volatile__( "" ::: "memory" );
+}
 
 /* fd_memeq(s0,s1,sz):  Compares two blocks of memory.  Returns 1 if
    equal or sz is zero and 0 otherwise.  No memory accesses made if sz
@@ -1223,13 +1229,23 @@ fd_memeq( void const * s1,
 
 #endif
 
+/* Returns 1 if all sz bytes starting at s are zero, 0 otherwise. */
+FD_FN_PURE static inline int
+fd_mem_iszero( uchar const * s,
+               ulong         sz ) {
+  for( ulong i=0UL; i<sz; i++ ) {
+   if( s[i]!=0 ) return 0;
+  }
+  return 1;
+}
+
 /* fd_hash(seed,buf,sz), fd_hash_memcpy(seed,d,s,sz):  High quality
    (full avalanche) high speed variable length buffer -> 64-bit hash
    function (memcpy_hash is often as fast as plain memcpy).  Based on
    the xxhash-r39 (open source BSD licensed) implementation.  In-place
    and out-of-place variants provided (out-of-place variant assumes dst
    and src do not overlap).  Caller promises valid input arguments,
-   cannot fail given valid inputs arguments.  sz==0 is fine. */
+   cannot fail given valid input arguments.  sz==0 is fine. */
 
 FD_FN_PURE ulong
 fd_hash( ulong        seed,
@@ -1245,6 +1261,10 @@ fd_hash_memcpy( ulong                    seed,
 #ifndef FD_TICKCOUNT_STYLE
 #if FD_HAS_X86 /* Use RDTSC */
 #define FD_TICKCOUNT_STYLE 1
+#elif FD_HAS_ARM /* Use CNTVCT_EL0 */
+#define FD_TICKCOUNT_STYLE 2
+#elif FD_HAS_RISCV /* Uses shared timebase instead of CPU cycles. */
+#define FD_TICKCOUNT_STYLE 3
 #else /* Use portable fallback */
 #define FD_TICKCOUNT_STYLE 0
 #endif
@@ -1254,7 +1274,7 @@ fd_hash_memcpy( ulong                    seed,
 
 #define fd_tickcount() fd_log_wallclock() /* TODO: fix ugly pre-log usage */
 
-#elif FD_TICKCOUNT_STYLE==1 /* RTDSC (fast) */
+#elif FD_TICKCOUNT_STYLE==1 /* RDTSC (fast) */
 
 /* fd_tickcount:  Reads the hardware invariant tickcounter ("RDTSC").
    This monotonically increases at an approximately constant rate
@@ -1269,8 +1289,8 @@ fd_hash_memcpy( ulong                    seed,
    in its rate relative to the wallclock.  Notably, its rate is not
    directly impacted by CPU clock frequency adaptation / Turbo mode (see
    other Intel performance monitoring counters for various CPU cycle
-   counters).  It can drift over longer period time for the usual clock
-   synchronization reasons.
+   counters).  It can drift over longer periods of time for the usual
+   clock synchronization reasons.
 
    This is a reasonably fast O(1) cost (~6-8 ns on recent Intel).
    Because of all compiler options and parallel execution going on in
@@ -1290,6 +1310,44 @@ fd_hash_memcpy( ulong                    seed,
 
 #define fd_tickcount() ((long)__builtin_ia32_rdtsc())
 
+#elif FD_TICKCOUNT_STYLE==2 /* armv8 (fast) */
+
+/* fd_tickcount (ARM): https://developer.arm.com/documentation/ddi0601/2021-12/AArch64-Registers/CNTVCT-EL0--Counter-timer-Virtual-Count-register
+   Approx 24 MHz on Apple M1. */
+
+static inline long
+fd_tickcount( void ) {
+  /* consider using 'isb' */
+  ulong value;
+  __asm__ __volatile__ (
+    "mrs %0, cntvct_el0\n"
+    "nop"
+    : "=r" (value) );
+  return (long)value;
+}
+
+#elif FD_TICKCOUNT_STYLE==3 /* RV64 time CSR */
+
+/* The time CSR is a platform timebase shared across harts, which is
+   independent of core frequency.  Unlike cycle, it is suitable for
+   migration between heterogeneous cores.  The kernel must permit
+   user-mode reads.  Select FD_TICKCOUNT_STYLE=0 on systems that do
+   not allow it (and trap on rdtime).
+
+   We may not assume a frequency or nanoseconds per tick, tempo calibrate
+   it against wallclock time. */
+
+#if !defined(__riscv) || (__riscv_xlen!=64)
+#error "FD_TICKCOUNT_STYLE=3 requires RV64"
+#endif
+
+static inline long
+fd_tickcount( void ) {
+  ulong value;
+  __asm__ __volatile__( "rdtime %0" : "=r" (value) );
+  return (long)value;
+}
+
 #else
 #error "Unknown FD_TICKCOUNT_STYLE"
 #endif
@@ -1304,6 +1362,36 @@ void
 fd_yield( void );
 
 #endif
+
+#if FD_HAS_ARM
+
+/* fd_arm_stp16 stores two ulongs to a 16-byte memory location.
+   If LSE2 and p is aligned, is single-copy atomic. */
+
+static inline void
+fd_arm_stp16( ulong * p,
+              ulong   a,
+              ulong   b ) {
+  __asm__(
+      "stp %x[a], %x[b], [%[p]]"
+      :
+      : [a] "r"(a), [b] "r"(b), [p] "r"(p)
+      : "memory"
+  );
+}
+
+/* fd_arm_ldp16 loads two ulongs from a 16-byte memory location.
+   If LSE2 and p is aligned, is single-copy atomic. */
+
+#define fd_arm_ldp16(p_,a_,b_)     \
+  __asm__(                         \
+      "ldp %x[a], %x[b], [%[p]]"   \
+      : [a] "=r"(a_), [b] "=r"(b_) \
+      : [p] "r"(p_)                \
+      : "memory"                   \
+  )
+
+#endif /* FD_HAS_ARM */
 
 FD_PROTOTYPES_END
 

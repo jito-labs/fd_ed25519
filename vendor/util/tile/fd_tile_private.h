@@ -52,6 +52,22 @@ int
 fd_cpuset_setaffinity( ulong               tid,
                        fd_cpuset_t const * mask );
 
+/* fd_tile_private_sibling_idx returns the sibling CPU (hyperthreaded
+   pair) of the provided CPU, if there is one, otherwise return ULONG_MAX.
+   On error, logs an error and exits the process. */
+
+ulong
+fd_tile_private_sibling_idx( ulong cpu_idx );
+
+/* fd_tile_private_sibling_parse parses a kernel thread_siblings_list
+   cpulist ("0,48\n", "6-7\n", "5\n") for cpu_idx.  Returns the other
+   member of a pair, ULONG_MAX if cpu_idx is alone, or ULONG_MAX-1 if
+   the list is malformed, lacks cpu_idx or has more than two CPUs. */
+
+ulong
+fd_tile_private_sibling_parse( char const * list,
+                               ulong        cpu_idx );
+
 /* These functions are for fd_tile internal use only. */
 
 void *

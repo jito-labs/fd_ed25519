@@ -1,64 +1,90 @@
-use criterion::{black_box, criterion_group, criterion_main, Criterion};
-use fd_ed25519::{fd_ed25519_verify, fd_sha512_init, fd_sha512_t};
-use solana_sdk::{
-    hash::Hash,
-    signature::{Keypair, Signer, SIGNATURE_BYTES},
-    transaction::VersionedTransaction,
+use std::hint::black_box;
+
+use criterion::{criterion_group, criterion_main, Criterion};
+use ed25519_dalek::{Keypair, PublicKey, Signature, Signer};
+use fd_ed25519::{
+    fd_ed25519_public_from_private, fd_ed25519_sign, fd_ed25519_sign_batch8, fd_ed25519_verify,
+    fd_ed25519_verify_batch8, fd_ed25519_verify_cached, fd_sha512_t, Ed25519BatchVerificationItem,
+    Ed25519Cache, FD_ED25519_BATCH_MAX_SIZE,
 };
 
-pub fn verify_with_fd_ed25519(txn: &VersionedTransaction, message_bytes: &[u8]) -> bool {
-    let maybe_sha_ctx = std::mem::MaybeUninit::<fd_sha512_t>::uninit();
-    // no need to init, already done here:
-    // https://github.com/firedancer-io/firedancer/blob/91c4a47971fc26c3e01025a1a9972d6320a2961a/src/ballet/ed25519/fd_ed25519_user.c#L205
-    let mut sha_ctx = unsafe { maybe_sha_ctx.assume_init() };
-    txn.signatures
-        .iter()
-        .zip(txn.message.static_account_keys())
-        .all(|(signature, pubkey)| {
-            let result_code = fd_ed25519_verify(
-                message_bytes,
-                unsafe { &*(signature.as_ref().as_ptr() as *const [u8; SIGNATURE_BYTES]) },
-                pubkey.as_array(),
-                &mut sha_ctx,
-            );
-            result_code.is_ok()
-        })
+fn new_sha_context() -> fd_sha512_t {
+    unsafe { std::mem::zeroed() }
 }
 
-fn make_signed_txn() -> (VersionedTransaction, Vec<u8>) {
-    let recent_blockhash = Hash::new_unique();
-    let kp = Keypair::new();
-    let txn = VersionedTransaction::from(solana_sdk::system_transaction::transfer(
-        &kp,
-        &kp.pubkey(),
-        1,
-        recent_blockhash,
-    ));
+fn bench_sigverify(c: &mut Criterion) {
+    let mut sha = new_sha_context();
+    let private_key = [1; 32];
+    let public_key = fd_ed25519_public_from_private(&private_key, &mut sha);
+    let msg = [2; 300].as_slice();
+    let signature = fd_ed25519_sign(msg, &public_key, &private_key, &mut sha);
 
-    let txn_bytes = bincode::serialize(&txn).unwrap();
-    (txn, txn_bytes)
-}
-
-fn bench_solana_sigverify(c: &mut Criterion) {
-    let (txn, _txn_bytes) = make_signed_txn();
-
-    c.bench_function("solana_sigverify", |b| {
+    c.bench_function("dalek_sigverify", |b| {
         b.iter(|| {
-            // Prevent LLVM from optimising the call away
-            VersionedTransaction::verify_with_results(black_box(&txn));
+            let signature = Signature::from_bytes(&signature).unwrap();
+            let public_key = PublicKey::from_bytes(&public_key).unwrap();
+            public_key
+                .verify_strict(black_box(msg), &signature)
+                .unwrap()
         });
     });
-}
-
-fn bench_fd_sigverify(c: &mut Criterion) {
-    let (txn, txn_bytes) = make_signed_txn();
-
     c.bench_function("fd_sigverify", |b| {
+        b.iter(|| fd_ed25519_verify(black_box(msg), &signature, &public_key, &mut sha).unwrap());
+    });
+
+    let mut shas = [new_sha_context(); FD_ED25519_BATCH_MAX_SIZE];
+    let mut items = shas
+        .each_mut()
+        .map(|sha_context| Ed25519BatchVerificationItem {
+            msg,
+            signature: &signature,
+            public_key: &public_key,
+            sha_context,
+        });
+    c.bench_function("fd_sigverify_batch_of_8", |b| {
         b.iter(|| {
-            verify_with_fd_ed25519(black_box(&txn), black_box(&txn_bytes));
+            let mut results = [Err(0); FD_ED25519_BATCH_MAX_SIZE];
+            fd_ed25519_verify_batch8(black_box(&mut items), &mut results);
+            assert_eq!(results, [Ok(()); FD_ED25519_BATCH_MAX_SIZE]);
+        });
+    });
+
+    let mut cache = Ed25519Cache::new(64, 0).unwrap();
+    c.bench_function("fd_sigverify_cached_key", |b| {
+        b.iter(|| {
+            fd_ed25519_verify_cached(
+                black_box(msg),
+                &signature,
+                &public_key,
+                &mut sha,
+                &mut cache,
+            )
+            .unwrap()
+        });
+    });
+
+    let keypair = Keypair::from_bytes(&[private_key, public_key].concat()).unwrap();
+    assert_eq!(keypair.sign(msg).to_bytes(), signature);
+    c.bench_function("dalek_sign", |b| {
+        b.iter(|| keypair.sign(black_box(msg)));
+    });
+    c.bench_function("fd_sign", |b| {
+        b.iter(|| fd_ed25519_sign(black_box(msg), &public_key, &private_key, &mut sha));
+    });
+    c.bench_function("fd_sign_batch_of_8", |b| {
+        b.iter(|| {
+            let mut signatures = [[0; 64]; FD_ED25519_BATCH_MAX_SIZE];
+            fd_ed25519_sign_batch8(
+                &mut signatures,
+                black_box(&[msg; FD_ED25519_BATCH_MAX_SIZE]),
+                &public_key,
+                &private_key,
+                &mut sha,
+            );
+            signatures
         });
     });
 }
 
-criterion_group!(benches, bench_solana_sigverify, bench_fd_sigverify);
+criterion_group!(benches, bench_sigverify);
 criterion_main!(benches);

@@ -50,7 +50,7 @@ fd_ed25519_point_sub( fd_ed25519_point_t *       r,
                       fd_ed25519_point_t const * a,
                       fd_ed25519_point_t const * b );
 
-/* fd_ed25519_point_set sets r = 0 (point at infinity). */
+/* fd_ed25519_point_set_zero sets r = 0 (point at infinity). */
 fd_ed25519_point_t *
 fd_ed25519_point_set_zero( fd_ed25519_point_t * r );
 
@@ -71,7 +71,7 @@ fd_ed25519_point_from( fd_ed25519_point_t * r,
                        fd_f25519_t const *  z,
                        fd_f25519_t const *  t );
 
-/* fd_ed25519_point_sub sets r = -a. */
+/* fd_ed25519_point_neg sets r = -a. */
 fd_ed25519_point_t *
 fd_ed25519_point_neg( fd_ed25519_point_t *       r,
                       fd_ed25519_point_t const * a );
@@ -122,7 +122,7 @@ int
 fd_ed25519_point_eq( fd_ed25519_point_t const * a,
                      fd_ed25519_point_t const * b );
 
-/* fd_ed25519_point_eq returns 1 if a == b, 0 otherwise.
+/* fd_ed25519_point_eq_z1 returns 1 if a == b, 0 otherwise.
    b is a point with Z==1, e.g. a decompressed point. */
 int
 fd_ed25519_point_eq_z1( fd_ed25519_point_t const * a,
@@ -139,7 +139,8 @@ fd_ed25519_scalar_validate( uchar const n[ 32 ] ) {
 }
 
 /* fd_ed25519_scalar_mul computes r = n * a, and returns r.
-   n is a scalar. */
+   n is a scalar.
+   Precondition: a must be affine (Z==1). */
 fd_ed25519_point_t *
 fd_ed25519_scalar_mul( fd_ed25519_point_t *       r,
                        uchar const                n[ 32 ],
@@ -152,34 +153,89 @@ fd_ed25519_point_t * FD_FN_SENSITIVE
 fd_ed25519_scalar_mul_base_const_time( fd_ed25519_point_t * r,
                                        uchar const          n[ 32 ] ); /* can be a secret */
 
-/* fd_ed25519_scalar_mul computes r = n1 * a + n2 * P, and returns r.
-   n1, n2 are scalars. P is the base point. */
+/* fd_ed25519_double_scalar_mul_base computes r = n1 * a + n2 * P, and returns r.
+   n1, n2 are scalars. P is the base point.
+   Precondition: a must be affine (Z==1). */
 fd_ed25519_point_t *
 fd_ed25519_double_scalar_mul_base( fd_ed25519_point_t *       r,
                                    uchar const                n1[ 32 ],
                                    fd_ed25519_point_t const * a,
                                    uchar const                n2[ 32 ] );
 
+/* Split tables for fd_ed25519_double_scalar_mul_base_split.  A scalar
+   is processed as FD_ED25519_SPLIT_SEG_CNT segments of
+   FD_ED25519_SPLIT_SEG_BITS bits.  The A table holds, for each segment
+   j, the odd multiples 1,3,..,2^FD_ED25519_SPLIT_A_BITS-1 of [2^(bj)]A
+   where b=FD_ED25519_SPLIT_SEG_BITS (FD_ED25519_SPLIT_A_SEG_CNT points
+   per segment, table index FD_ED25519_SPLIT_A_SEG_CNT*j+i holds
+   [(2i+1) 2^(bj)]A).  The B table holds, for each segment j>0, the odd
+   multiples 1,3,..,255 of [2^(bj)]B (128 points per segment, table
+   index 128*(j-1)+i holds [(2i+1) 2^(bj)]B).  Segment 0 of B uses
+   fd_ed25519_base_point_wnaf_table.  All points are in precomputed
+   form (see fd_curve25519_into_precomputed).
+
+   More segments trade doublings in the shared loop for a larger per
+   key A table (and a larger fixed B table).  The caches hold 2k-4k
+   keys, so the per key table (which is what misses) is what limits
+   the geometry: 8 segments of 32 bits with a 3 bit A window keeps the
+   per key table at 32 points while halving the doublings.  Larger
+   tables are faster when hot but slower once the key set exceeds the
+   L2. */
+
+#define FD_ED25519_SPLIT_SEG_CNT   (8)
+#define FD_ED25519_SPLIT_SEG_BITS  (256/FD_ED25519_SPLIT_SEG_CNT)
+#define FD_ED25519_SPLIT_A_BITS    (3)
+#define FD_ED25519_SPLIT_A_SEG_CNT (1<<(FD_ED25519_SPLIT_A_BITS-1))
+#define FD_ED25519_SPLIT_A_TBL_CNT ((ulong)(FD_ED25519_SPLIT_SEG_CNT*FD_ED25519_SPLIT_A_SEG_CNT))
+#define FD_ED25519_SPLIT_B_TBL_CNT ((ulong)((FD_ED25519_SPLIT_SEG_CNT-1)*128))
+
+/* fd_ed25519_split_table_a fills tbl with the split table of a (any
+   valid curve point).  fd_ed25519_split_table_b fills tbl with the
+   split table of the base point. */
+void
+fd_ed25519_split_table_a( fd_ed25519_point_t         tbl[ FD_ED25519_SPLIT_A_TBL_CNT ],
+                          fd_ed25519_point_t const * a );
+
+void
+fd_ed25519_split_table_b( fd_ed25519_point_t tbl[ FD_ED25519_SPLIT_B_TBL_CNT ] );
+
+/* fd_ed25519_double_scalar_mul_base_split computes r = n1 * a + n2 * P,
+   where a_tbl is the split table of a, b_tbl is the split table of the
+   base point P, and returns r.  n1, n2 are scalars in [0,2^253).  The
+   result is the same group element fd_ed25519_double_scalar_mul_base
+   computes for any curve point a (including mixed order points). */
+fd_ed25519_point_t *
+fd_ed25519_double_scalar_mul_base_split( fd_ed25519_point_t *       r,
+                                         uchar const                n1[ 32 ],
+                                         fd_ed25519_point_t const * a_tbl,
+                                         uchar const                n2[ 32 ],
+                                         fd_ed25519_point_t const * b_tbl );
+
+/* fd_ed25519_double_scalar_mul_base_split_decode is the same but
+   advances dec between its point ops.  The caller still calls
+   fd_ed25519_point_decode_fini. */
+fd_ed25519_point_t *
+fd_ed25519_double_scalar_mul_base_split_decode( fd_ed25519_point_t *        r,
+                                                uchar const                 n1[ 32 ],
+                                                fd_ed25519_point_t const *  a_tbl,
+                                                uchar const                 n2[ 32 ],
+                                                fd_ed25519_point_t const *  b_tbl,
+                                                fd_ed25519_point_decode_t * dec );
+
 /* fd_ed25519_multi_scalar_mul computes r = n0 * a0 + n1 * a1 + ..., and returns r.
-   n is a vector of sz scalars. a is a vector of sz points. */
+   n is a vector of sz scalars. a is a vector of sz points.
+   Precondition: all points in a[] must be affine (Z==1), e.g. from
+   fd_ed25519_point_frombytes.  Passing projective points (Z!=1) will
+   produce silently wrong results. */
 fd_ed25519_point_t *
 fd_ed25519_multi_scalar_mul( fd_ed25519_point_t *     r,
                              uchar const              n[], /* sz * 32 */
                              fd_ed25519_point_t const a[],  /* sz */
                              ulong const              sz );
 
-/* fd_ed25519_multi_scalar_mul computes r = n0 * B + n1 * a1 + ..., and returns r.
-   n is a vector of sz scalars. a is a vector of sz points.
-   the first point is ignored, and the base point is used instead. */
-fd_ed25519_point_t *
-fd_ed25519_multi_scalar_mul_base( fd_ed25519_point_t *     r,
-                                  uchar const              n[], /* sz * 32 */
-                                  fd_ed25519_point_t const a[],  /* sz */
-                                  ulong const              sz );
-
 /* fd_ed25519_point_frombytes deserializes a 32-byte buffer buf into a
    point r, and returns r (on success, NULL on error).
-   buf is in little endian form, according to RFC 8032.
+   buf is in little endian form, we accept non-canonical points unlike RFC 8032.
    Cost: 1sqrt ~= 1inv ~= 250mul */
 fd_ed25519_point_t *
 fd_ed25519_point_frombytes( fd_ed25519_point_t * r,
@@ -187,8 +243,8 @@ fd_ed25519_point_frombytes( fd_ed25519_point_t * r,
 
 /* fd_ed25519_point_frombytes_2x deserializes 2x 32-byte buffers buf1, buf2
    resp. into points r1, r2, and returns r.
-   buf1, buf2 are in little endian form, according to RFC 8032.
-   It returns 0 on success, 1 or 2 on failure.
+   buf1, buf2 are in little endian form, we accept non-canonical points unlike RFC 8032.
+   It returns 0 on success, -1 or -2 on failure.
    Cost: 2sqrt (executed concurrently if possible) */
 int
 fd_ed25519_point_frombytes_2x( fd_ed25519_point_t * r1,
@@ -196,22 +252,57 @@ fd_ed25519_point_frombytes_2x( fd_ed25519_point_t * r1,
                                fd_ed25519_point_t * r2,
                                uchar const          buf2[ 32 ] );
 
-/* fd_ed25519_point_validate checks if buf represents a valid compressed point,
-   by attempting to decompress it.
-   Use fd_ed25519_point_frombytes if the decompressed point is needed.
-   It returns 1 if buf represents a valid point, 0 if not. */
-FD_25519_INLINE int
-fd_ed25519_point_validate(uchar const buf[ 32 ] ) {
-  fd_ed25519_point_t t[1];
-  return !!fd_ed25519_point_frombytes( t, buf );
-}
+/* fd_ed25519_point_validate checks if buf represents a valid compressed
+   point, i.e. if fd_ed25519_point_frombytes would succeed, without
+   decompressing it.  Use fd_ed25519_point_frombytes if the decompressed
+   point is needed.  It returns 1 if buf represents a valid point, 0 if
+   not.  Variable time, do not use with secret data. */
+int
+fd_ed25519_point_validate( uchar const buf[ 32 ] );
+
+/* fd_ed25519_point_frombytes_1x deserializes a 32-byte buffer buf into
+   the point r.  Returns 0 on success and -1 on failure.  On success, r
+   is bit-for-bit identical to the point fd_ed25519_point_frombytes_2x
+   produces for the same buf (in either slot), such that representation
+   dependent checks (e.g. fd_ed25519_affine_is_small_order) give the
+   same answer. */
+int
+fd_ed25519_point_frombytes_1x( fd_ed25519_point_t * r,
+                               uchar const          buf[ 32 ] );
+
+/* Staged fd_ed25519_point_frombytes_1x, so the decode's long
+   dependency chain can be interleaved with other work.  init starts
+   decoding buf (only read here), step advances up to n chain ops and
+   fini stores the point in r and returns what frombytes_1x would. */
+
+void
+fd_ed25519_point_decode_init( fd_ed25519_point_decode_t * st,
+                              uchar const                 buf[ 32 ] );
+
+void
+fd_ed25519_point_decode_step( fd_ed25519_point_decode_t * st,
+                              ulong                       n );
+
+int
+fd_ed25519_point_decode_fini( fd_ed25519_point_t *        r,
+                              fd_ed25519_point_decode_t * st );
 
 /* fd_ed25519_point_tobytes serializes a point a into
    a 32-byte buffer out, and returns out.
-   out is in little endian form, according to RFC 8032. */
+   out is in little endian form, according to RFC 8032
+   (we don't output non-canonical points). */
 uchar *
 fd_ed25519_point_tobytes( uchar                      out[ 32 ],
                           fd_ed25519_point_t const * a );
+
+/* fd_ed25519_point_tobytes_batch8 serializes n points pt[0..n), n in
+   [1,8], into out (32 bytes each, point i at out+32*i), sharing one
+   field inversion across the n points.  n is asserted to be in
+   [1,8].  Returns out. */
+uchar *
+fd_ed25519_point_tobytes_batch8( uchar                      out[],  /* 32*n */
+                                 fd_ed25519_point_t const * pt,     /* n */
+                                 ulong                      n );
 
 /* fd_ed25519_affine_tobytes serializes a point a into
    a 32-byte buffer out, and returns out.
@@ -254,6 +345,11 @@ fd_ed25519_point_t *
 fd_curve25519_affine_dbln( fd_ed25519_point_t *       r,
                            fd_ed25519_point_t const * a,
                            int const                  n );
+
+/* fd_ed25519_debug prints the point a, for debugging purposes. */
+void
+fd_ed25519_debug( char const *               name,
+                  fd_ed25519_point_t const * a );
 
 FD_PROTOTYPES_END
 

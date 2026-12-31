@@ -1,8 +1,11 @@
 #ifndef HEADER_fd_src_util_wksp_fd_wksp_h
 #define HEADER_fd_src_util_wksp_fd_wksp_h
 
-#include "../tpool/fd_tpool.h"
-#include "../checkpt/fd_checkpt.h"
+#include "../scratch/fd_scratch.h"
+
+/* opaque; the tpool API is in tpool/fd_tpool.h */
+struct fd_tpool_private;
+typedef struct fd_tpool_private fd_tpool_t;
 
 /* API for creating NUMA-aware and TLB-efficient workspaces used for
    complex inter-thread and inter-process shared memory communication
@@ -282,12 +285,17 @@ fd_wksp_delete( void * shwksp );
    Assumes wksp is a current local join.
 
    fd_wksp_{part_max,data_max} returns {part_max,data_max} used at
-   creation.  Assumes wksp is a current local join. */
+   creation.  Assumes wksp is a current local join.
+
+   [fd_wksp_gaddr_lo,fd_wksp_gaddr_hi) is the range of valid wksp gaddr.
+   lo is guaranteed to be non-zero.  hi = lo + data_max.  */
 
 FD_FN_CONST char const * fd_wksp_name    ( fd_wksp_t const * wksp );
 FD_FN_PURE  uint         fd_wksp_seed    ( fd_wksp_t const * wksp );
 FD_FN_PURE  ulong        fd_wksp_part_max( fd_wksp_t const * wksp );
 FD_FN_PURE  ulong        fd_wksp_data_max( fd_wksp_t const * wksp );
+FD_FN_PURE  ulong        fd_wksp_gaddr_lo( fd_wksp_t const * wksp );
+FD_FN_PURE  ulong        fd_wksp_gaddr_hi( fd_wksp_t const * wksp );
 
 /* fd_wksp_owner returns the id of the thread group that was currently
    in a wksp operation (0 indicates the wksp was in the process of being
@@ -638,7 +646,7 @@ fd_wksp_usage( fd_wksp_t *       wksp,
 
      // Create the shared memory region and format as a workspace
      fd_shmem_create_multi( name, page_sz, sub_cnt, sub_page_cnt, sub_cpu_idx, mode );
-     void * shmem = fd_shmem_join( name, FD_SHMEM_JOIN_MODE_READ_WRITE, NULL, NULL, NULL, 0 ) );
+     void * shmem = fd_shmem_join( name, FD_SHMEM_JOIN_MODE_READ_WRITE, NULL, NULL, NULL ) );
      fd_wksp_new( shmem, name, seed, part_max, data_max );
      fd_shmem_leave( shmem, NULL, NULL );
 
@@ -1098,13 +1106,6 @@ int
 fd_wksp_printf( int          fd,
                 char const * path,
                 int          verbose );
-
-/* fd_wksp_mprotect marks all the memory in a workspace as read-only
-   (flag==1) or read-write (flag==0). Accessing read-only memory produces
-   a seg fault. */
-
-void
-fd_wksp_mprotect( fd_wksp_t * wksp, int flag );
 
 FD_PROTOTYPES_END
 

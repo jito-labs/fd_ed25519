@@ -10,18 +10,6 @@
    temporary memory usage. */
 
 #include "../tile/fd_tile.h"
-#include "../valloc/fd_valloc.h"
-
-/* FD_SCRATCH_USE_HANDHOLDING:  Define this to non-zero at compile time
-   to turn on additional run-time checks. */
-
-#ifndef FD_SCRATCH_USE_HANDHOLDING
-#if FD_HAS_DEEPASAN
-#define FD_SCRATCH_USE_HANDHOLDING 1
-#else
-#define FD_SCRATCH_USE_HANDHOLDING 0
-#endif
-#endif
 
 /* FD_SCRATCH_ALLOC_ALIGN_DEFAULT is the default alignment to use for
    allocations.
@@ -60,7 +48,7 @@ FD_PROTOTYPES_BEGIN
 
 /* Private APIs *******************************************************/
 
-#if FD_SCRATCH_USE_HANDHOLDING
+#if FD_DCHECK_STYLE>0
 extern FD_TL int     fd_scratch_in_prepare;
 #endif
 
@@ -164,12 +152,12 @@ fd_scratch_attach( void * smem,
                    ulong  smax,
                    ulong  depth ) {
 
-# if FD_SCRATCH_USE_HANDHOLDING
-  if( FD_UNLIKELY( fd_scratch_private_frame_max ) ) FD_LOG_ERR(( "already attached" ));
-  if( FD_UNLIKELY( !smem                        ) ) FD_LOG_ERR(( "bad smem"  ));
-  if( FD_UNLIKELY( !fmem                        ) ) FD_LOG_ERR(( "bad fmem"  ));
-  if( FD_UNLIKELY( !smax                        ) ) FD_LOG_ERR(( "bad smax"  ));
-  if( FD_UNLIKELY( !depth                       ) ) FD_LOG_ERR(( "bad depth" ));
+  FD_DCHECK_CRIT( !fd_scratch_private_frame_max, "already attached" );
+  FD_DCHECK_CRIT( !!smem,  "bad smem"  );
+  FD_DCHECK_CRIT( !!fmem,  "bad fmem"  );
+  FD_DCHECK_CRIT( !!smax,  "bad smax"  );
+  FD_DCHECK_CRIT( !!depth, "bad depth" );
+# if FD_DCHECK_STYLE>0
   fd_scratch_in_prepare = 0;
 # endif
 
@@ -212,8 +200,8 @@ fd_scratch_attach( void * smem,
 static inline void *
 fd_scratch_detach( void ** _opt_fmem ) {
 
-# if FD_SCRATCH_USE_HANDHOLDING
-  if( FD_UNLIKELY( !fd_scratch_private_frame_max ) ) FD_LOG_ERR(( "not attached" ));
+  FD_DCHECK_CRIT( !!fd_scratch_private_frame_max, "not attached" );
+# if FD_DCHECK_STYLE>0
   fd_scratch_in_prepare = 0;
 # endif
 
@@ -274,8 +262,8 @@ static inline ulong fd_scratch_frame_free( void ) { return fd_scratch_private_fr
 
 static inline void
 fd_scratch_reset( void ) {
-# if FD_SCRATCH_USE_HANDHOLDING
-  if( FD_UNLIKELY( !fd_scratch_private_frame_max ) ) FD_LOG_ERR(( "not attached" ));
+  FD_DCHECK_CRIT( !!fd_scratch_private_frame_max, "not attached" );
+# if FD_DCHECK_STYLE>0
   fd_scratch_in_prepare = 0;
 # endif
   fd_scratch_private_free      = fd_scratch_private_start;
@@ -303,11 +291,9 @@ fd_scratch_reset( void ) {
 
 FD_FN_UNUSED static void /* Work around -Winline */
 fd_scratch_push( void ) {
-# if FD_SCRATCH_USE_HANDHOLDING
-  if( FD_UNLIKELY( !fd_scratch_private_frame_max                              ) ) {
-    FD_LOG_ERR(( "not attached" ));
-  }
-  if( FD_UNLIKELY( fd_scratch_private_frame_cnt>=fd_scratch_private_frame_max ) ) FD_LOG_ERR(( "too many frames" ));
+  FD_DCHECK_CRIT( !!fd_scratch_private_frame_max, "not attached" );
+  FD_DCHECK_CRIT( fd_scratch_private_frame_cnt < fd_scratch_private_frame_max, "too many frames" );
+# if FD_DCHECK_STYLE>0
   fd_scratch_in_prepare = 0;
 # endif
   fd_scratch_private_frame[ fd_scratch_private_frame_cnt++ ] = fd_scratch_private_free;
@@ -338,9 +324,9 @@ fd_scratch_push( void ) {
 
 FD_FN_UNUSED static void /* Work around -Winline */
 fd_scratch_pop( void ) {
-# if FD_SCRATCH_USE_HANDHOLDING
-  if( FD_UNLIKELY( !fd_scratch_private_frame_max ) ) FD_LOG_ERR(( "not attached" ));
-  if( FD_UNLIKELY( !fd_scratch_private_frame_cnt ) ) FD_LOG_ERR(( "unmatched pop" ));
+  FD_DCHECK_CRIT( !!fd_scratch_private_frame_max, "not attached" );
+  FD_DCHECK_CRIT( !!fd_scratch_private_frame_cnt, "unmatched pop" );
+# if FD_DCHECK_STYLE>0
   fd_scratch_in_prepare = 0;
 # endif
   fd_scratch_private_free = fd_scratch_private_frame[ --fd_scratch_private_frame_cnt ];
@@ -411,10 +397,8 @@ fd_scratch_pop( void ) {
 FD_FN_UNUSED static void * /* Work around -Winline */
 fd_scratch_prepare( ulong align ) {
 
-# if FD_SCRATCH_USE_HANDHOLDING
-  if( FD_UNLIKELY( !fd_scratch_private_frame_cnt               ) ) FD_LOG_ERR(( "unmatched push" ));
-  if( FD_UNLIKELY( !fd_scratch_private_align_is_valid( align ) ) ) FD_LOG_ERR(( "bad align (%lu)", align ));
-# endif
+  FD_DCHECK_CRIT( !!fd_scratch_private_frame_cnt, "unmatched push" );
+  FD_DCHECK_CRIT( fd_scratch_private_align_is_valid( align ), "bad align" );
 
 # if FD_HAS_DEEPASAN
   /* Need 8 byte alignment. */
@@ -423,18 +407,16 @@ fd_scratch_prepare( ulong align ) {
   ulong true_align = fd_scratch_private_true_align( align );
   ulong smem       = fd_ulong_align_up( fd_scratch_private_free, true_align );
 
-# if FD_SCRATCH_USE_HANDHOLDING
-  if( FD_UNLIKELY( smem < fd_scratch_private_free ) ) FD_LOG_ERR(( "prepare align (%lu) overflow", true_align ));
-  if( FD_UNLIKELY( smem > fd_scratch_private_stop ) ) FD_LOG_ERR(( "prepare align (%lu) needs %lu additional scratch",
-                                                                   align, smem - fd_scratch_private_stop ));
+  FD_DCHECK_CRIT( smem >= fd_scratch_private_free, "prepare align overflow" );
+  FD_DCHECK_CRIT( smem <= fd_scratch_private_stop, "prepare overflow" );
+# if FD_DCHECK_STYLE>0
   fd_scratch_in_prepare = 1;
 # endif
 
 # if FD_HAS_DEEPASAN
-  /* At this point the user is able to clobber any bytes in the region. smem is
-     always going to be at least 8 byte aligned. */
-  ulong aligned_sz = fd_ulong_align_up( fd_scratch_private_stop - smem, FD_ASAN_ALIGN );
-  fd_asan_unpoison( (void*)smem, aligned_sz );
+  /* The user can clobber any byte in [smem,stop) and unpoisoning is
+     exact at the end of a region, so unpoison exactly that. */
+  fd_asan_unpoison( (void*)smem, fd_scratch_private_stop - smem );
 # endif
 
   fd_scratch_private_free = smem;
@@ -445,12 +427,13 @@ static inline void
 fd_scratch_publish( void * _end ) {
   ulong end = (ulong)_end;
 
-# if FD_SCRATCH_USE_HANDHOLDING
-  if( FD_UNLIKELY( !fd_scratch_in_prepare        ) ) FD_LOG_ERR(( "unmatched prepare" ));
-  if( FD_UNLIKELY( end < fd_scratch_private_free ) ) FD_LOG_ERR(( "publish underflow" ));
-  if( FD_UNLIKELY( end > fd_scratch_private_stop ) )
-    FD_LOG_ERR(( "publish needs %lu additional scratch", end-fd_scratch_private_stop ));
-  fd_scratch_in_prepare   = 0;
+# if FD_DCHECK_STYLE>0
+  FD_DCHECK_CRIT( !!fd_scratch_in_prepare, "unmatched prepare" );
+# endif
+  FD_DCHECK_CRIT( end >= fd_scratch_private_free, "publish underflow" );
+  FD_DCHECK_CRIT( end <= fd_scratch_private_stop, "publish overflow" );
+# if FD_DCHECK_STYLE>0
+  fd_scratch_in_prepare = 0;
 # endif
 
   /* Poison everything that is trimmed off. Conservatively poison potentially
@@ -476,8 +459,8 @@ fd_scratch_publish( void * _end ) {
 static inline void
 fd_scratch_cancel( void ) {
 
-# if FD_SCRATCH_USE_HANDHOLDING
-  if( FD_UNLIKELY( !fd_scratch_in_prepare ) ) FD_LOG_ERR(( "unmatched prepare" ));
+# if FD_DCHECK_STYLE>0
+  FD_DCHECK_CRIT( !!fd_scratch_in_prepare, "unmatched prepare" );
   fd_scratch_in_prepare = 0;
 # endif
 
@@ -520,9 +503,8 @@ fd_scratch_alloc( ulong align,
   ulong smem = (ulong)fd_scratch_prepare( align );
   ulong end  = smem + sz;
 
-# if FD_SCRATCH_USE_HANDHOLDING
-  if( FD_UNLIKELY( (end < smem) | (end > fd_scratch_private_stop) ) ) FD_LOG_ERR(( "sz (%lu) overflow", sz ));
-# endif
+  FD_DCHECK_CRIT( end >= smem, "sz overflow" );
+  FD_DCHECK_CRIT( end <= fd_scratch_private_stop, "sz overflow" );
 
   fd_scratch_publish( (void *)end );
   return (void *)smem;
@@ -564,10 +546,10 @@ static inline void
 fd_scratch_trim( void * _end ) {
   ulong end = (ulong)_end;
 
-# if FD_SCRATCH_USE_HANDHOLDING
-  if( FD_UNLIKELY( !fd_scratch_private_frame_cnt                                      ) ) FD_LOG_ERR(( "unmatched push" ));
-  if( FD_UNLIKELY( end < fd_scratch_private_frame[ fd_scratch_private_frame_cnt-1UL ] ) ) FD_LOG_ERR(( "trim underflow" ));
-  if( FD_UNLIKELY( end > fd_scratch_private_free                                      ) ) FD_LOG_ERR(( "trim overflow" ));
+  FD_DCHECK_CRIT( !!fd_scratch_private_frame_cnt, "unmatched push" );
+  FD_DCHECK_CRIT( end >= fd_scratch_private_frame[ fd_scratch_private_frame_cnt-1UL ], "trim underflow" );
+  FD_DCHECK_CRIT( end <= fd_scratch_private_free, "trim overflow" );
+# if FD_DCHECK_STYLE>0
   fd_scratch_in_prepare = 0;
 # endif
 
@@ -647,7 +629,7 @@ fd_scratch_prepare_is_safe( ulong align ) {
 FD_FN_PURE static inline int
 fd_scratch_publish_is_safe( void * _end ) {
   ulong end = (ulong)_end;
-# if FD_SCRATCH_USE_HANDHOLDING
+# if FD_DCHECK_STYLE>0
   if( FD_UNLIKELY( !fd_scratch_in_prepare        ) ) return 0; /* Not in prepare */
 # endif
   if( FD_UNLIKELY( end < fd_scratch_private_free ) ) return 0; /* Backward */
@@ -681,21 +663,6 @@ fd_scratch_trim_is_safe( void * _end ) {
   if( FD_UNLIKELY( end < fd_scratch_private_frame[ fd_scratch_private_frame_cnt-1UL ] ) ) return 0; /* Trim underflow */
   if( FD_UNLIKELY( end > fd_scratch_private_free                                      ) ) return 0; /* Trim overflow */
   return 1;
-}
-
-/* fd_scratch_vtable is the virtual function table implementing
-   fd_valloc for fd_scratch. */
-
-extern const fd_valloc_vtable_t fd_scratch_vtable;
-
-/* fd_scratch_virtual returns an abstract handle to the fd_scratch join.
-   Valid for lifetime of scratch frame.  fd_valloc_t must be dropped
-   before scratch frame changes or scratch detaches. */
-
-FD_FN_CONST static inline fd_valloc_t
-fd_scratch_virtual( void ) {
-  fd_valloc_t valloc = { NULL, &fd_scratch_vtable };
-  return valloc;
 }
 
 /* FD_SCRATCH_SCOPE_{BEGIN,END} create a `do { ... } while(0);` scope in

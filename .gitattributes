@@ -1,0 +1,2 @@
+# Exact copies: keep the line endings, and collapse them in diffs.
+vendor/** -text linguist-generated

@@ -72,6 +72,50 @@ fd_ed25519_sign( uchar         sig[ 64 ],
                  uchar const   private_key[ 32 ],
                  fd_sha512_t * sha );
 
+/* FD_ED25519_SIGN_BATCH_MSG_MAX is the largest supported per-message
+   size for the batched signing path below (covers the largest messages
+   the validator signs; shred and transaction MTUs are ~1.2 KiB). */
+
+#define FD_ED25519_SIGN_BATCH_MSG_MAX (2048UL)
+
+/* fd_ed25519_sign_batch8 signs n independent messages, n in [1,8]
+   (asserted).  Each signature is bit-identical to
+   fd_ed25519_sign of the same (msg, key) pair, all signed with the
+   single (public_key, private_key) identity.  For n>=2 the
+   signatures share batched SHA-512 computations and a single field
+   inversion for the point compressions, so per-signature cost is lower
+   than fd_ed25519_sign.
+
+   sig is assumed to point to the first byte of an n*64-byte memory
+   region which will hold the n signatures on return (signature i at
+   sig+64*i).
+
+   msg[i] is assumed to point to the first byte of a msg_sz[i] byte
+   memory region which holds message i (msg_sz[i]==0 fine, msg[i]==NULL
+   fine if msg_sz[i]==0, msg_sz[i] at most
+   FD_ED25519_SIGN_BATCH_MSG_MAX).
+
+   public_key and private_key are each a single 32-byte key, shared by
+   all n messages (this is a shared-identity batch signer).
+
+   shas[i], i in [0,n), are handles of local joins to sha512
+   calculators; shas[0] is scratch (sanitized on return), the others
+   are left untouched.
+
+   Sanitizes internal state to minimize risk of leaking private key
+   info after return.  The caller takes a write interest in sig and
+   shas[0] and a read interest in the messages and keys for the
+   duration the call.  Returns sig. */
+
+uchar * FD_FN_SENSITIVE
+fd_ed25519_sign_batch8( uchar               sig[],        /* n*64 */
+                        uchar const * const msg[],        /* n */
+                        ulong const         msg_sz[],     /* n */
+                        uchar const         public_key[ 32 ],
+                        uchar const         private_key[ 32 ],
+                        fd_sha512_t *       shas[],       /* n */
+                        ulong               n );
+
 /* fd_ed25519_verify verifies message according to the ED25519 standard.
 
    msg is assumed to point to the first byte of a sz byte memory region
@@ -87,9 +131,8 @@ fd_ed25519_sign( uchar         sig[ 64 ],
    sha is a handle of a local join to a sha512 calculator.
 
    Does no input argument checking.  This function takes a write
-   interest in sig and sha and a read interest in msg, public_key and
-   private_key for the duration the call.  Sanitizes the sha and stack
-   to minimize risk of leaking private key info after return.  Returns
+   interest in sha and a read interest in msg, sig and public_key for
+   the duration of the call.  Returns
    FD_ED25519_SUCCESS (0) if the message verified successfully or a
    FD_ED25519_ERR_* code indicating the failure reason otherwise. */
 
@@ -100,34 +143,103 @@ fd_ed25519_verify( uchar const   msg[], /* msg_sz */
                    uchar const   public_key[ 32 ],
                    fd_sha512_t * sha );
 
-/* fd_ed25519_verify_batch_single_msg verifies a batch of signatures
-   over a single message, according to the ED25519 standard.
+/* fd_ed25519_verify_batch8 verifies n independent signatures, n in
+   [1,8] (asserted).  results[i] is exactly what fd_ed25519_verify
+   returns for (msgs[i], msg_szs[i], sigs[i], public_keys[i], shas[i]),
+   error precedence included, for every input; nothing is aggregated
+   across items.  shas[i] is scratch and its state on return is
+   unspecified.  Grouping more items into calls of at most eight and
+   deriving a transaction verdict from the codes are the caller's.
 
-   msg is assumed to point to the first byte of a msg_sz byte memory region
-   which holds the message to verify (msg_sz==0 fine, msg==NULL fine if
-   msg_sz==0).
+   Each sigs[i] points to 64 readable bytes, each public_keys[i] to 32
+   and each msgs[i] to msg_szs[i] (NULL is fine if msg_szs[i] is 0).
+   The caller takes a read interest in the inputs and a write interest
+   in results[0,n) and the n distinct calculators shas[0,n) for the
+   duration of the call; nothing else is written.  Inputs may alias
+   each other (e.g. several items over one message or one key), but
+   not results or the calculators. */
 
-   signatures is assumed to point to the first byte of a memory region
-   which holds the signatures of the message. Each signature is 64-byte long.
+void
+fd_ed25519_verify_batch8( uchar const * const msgs[],        /* n */
+                          ulong const         msg_szs[],     /* n */
+                          uchar const * const sigs[],        /* n */
+                          uchar const * const public_keys[], /* n */
+                          fd_sha512_t *       shas[],        /* n */
+                          int                 results[],     /* n */
+                          ulong               n );
 
-   pubkeys is assumed to point to first byte of a memory region
-   that holds the public keys to use to verify these signatures.
-   Each public key is 64-byte long.
+/* fd_ed25519_cache_t is a bounded cache of per public key
+   precomputation used to speed up verifying signatures of repeated
+   public keys.  An entry holds a split table of odd multiples of -A
+   (see fd_ed25519_double_scalar_mul_base_split), keyed by the full
+   32-byte public key encoding.  The cache is 4-way set associative
+   with LRU replacement.  A key is inserted when a signature by it
+   verifies successfully for the second time within a window of recent
+   misses (tracked by a small tag filter), so only valid, not small
+   order keys are cached and one-time keys don't evict useful entries.
+   Table builds are rate limited relative to the verify rate.
 
-   shas is an array of handles of a local join to sha512 calculators.
+   The results (including error codes) of the cached verify APIs are
+   identical to the uncached ones for all inputs and cache states; the
+   cache only changes how long a verify takes.  A cache is not thread
+   safe and is typically owned by a single tile.  The footprint is
+   ~6.2 KiB per entry (AVX-512 build) plus ~170 KiB of fixed tables. */
 
-   batch_sz is the size of signatures, pubkeys and shas.
-   batch_sz must be greater than zero.
+struct fd_ed25519_cache;
+typedef struct fd_ed25519_cache fd_ed25519_cache_t;
 
-   See fd_ed25519_verify for more details. */
+#define FD_ED25519_CACHE_ALIGN (128UL)
+
+/* fd_ed25519_cache_{align,footprint} give the required alignment and
+   footprint of a memory region suitable for a cache with ent_cnt
+   entries.  ent_cnt must be a power of 2 in [4,2^20].  footprint
+   returns 0 for an invalid ent_cnt. */
+
+FD_FN_CONST ulong
+fd_ed25519_cache_align( void );
+
+FD_FN_CONST ulong
+fd_ed25519_cache_footprint( ulong ent_cnt );
+
+/* fd_ed25519_cache_new formats mem as a cache with ent_cnt entries,
+   seeded with seed (the seed randomizes set placement).  Returns mem on
+   success and NULL on failure (logs details).  fd_ed25519_cache_join
+   joins the caller to the cache.  fd_ed25519_cache_leave and
+   fd_ed25519_cache_delete are the usual inverses. */
+
+void *
+fd_ed25519_cache_new( void * mem,
+                      ulong  ent_cnt,
+                      ulong  seed );
+
+fd_ed25519_cache_t *
+fd_ed25519_cache_join( void * shcache );
+
+void *
+fd_ed25519_cache_leave( fd_ed25519_cache_t * cache );
+
+void *
+fd_ed25519_cache_delete( void * shcache );
+
+/* fd_ed25519_cache_{hit,miss,insert}_cnt return the number of public
+   key lookups that hit, the number that missed and the number of
+   entries inserted, since the cache was created. */
+
+ulong fd_ed25519_cache_hit_cnt   ( fd_ed25519_cache_t const * cache );
+ulong fd_ed25519_cache_miss_cnt  ( fd_ed25519_cache_t const * cache );
+ulong fd_ed25519_cache_insert_cnt( fd_ed25519_cache_t const * cache );
+
+/* fd_ed25519_verify_cached is fd_ed25519_verify using cache.  Returns
+   exactly what fd_ed25519_verify returns for the same msg, sig and
+   public_key. */
 
 int
-fd_ed25519_verify_batch_single_msg( uchar const   msg[], /* msg_sz */
-                                    ulong const   msg_sz,
-                                    uchar const   signatures[ 64 ], /* 64 * batch_sz */
-                                    uchar const   pubkeys[ 32 ],    /* 32 * batch_sz */
-                                    fd_sha512_t * shas[ 1 ],               /* batch_sz */
-                                    uchar const   batch_sz );
+fd_ed25519_verify_cached( uchar const          msg[], /* msg_sz */
+                          ulong                msg_sz,
+                          uchar const          sig[ 64 ],
+                          uchar const          public_key[ 32 ],
+                          fd_sha512_t *        sha,
+                          fd_ed25519_cache_t * cache );
 
 /* fd_ed25519_strerror converts an FD_ED25519_SUCCESS / FD_ED25519_ERR_*
    code into a human readable cstr.  The lifetime of the returned
